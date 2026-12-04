@@ -62,7 +62,8 @@ int susfs_show_enabled_features(char *out, int outlen)
          * Omitting them here made the WebUI status page show "Disabled" for
          * two features that the KPM's hybrid post-mount.sh path does handle. */
         "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\n"
-        "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n";
+        "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n"
+        "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\n";
     int i = 0;
     while (features[i] && i < outlen - 1) { out[i] = features[i]; i++; }
     out[i] = '\0';

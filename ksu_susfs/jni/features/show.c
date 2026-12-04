@@ -213,10 +213,11 @@ static const char builtin_features[] =
     "CONFIG_KSU_SUSFS_TRY_UMOUNT\n"
     "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\n"
     "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\n"
-    "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n";
+    "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\n"
+    "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\n";
 
 /* Built-in version — matches KPM's SUSFS_KPM_VERSION. */
-static const char builtin_version[] = "2.3.0";
+static const char builtin_version[] = "2.4.0";
 /* Built-in variant — matches KPM's SUSFS_KPM_VARIANT. */
 static const char builtin_variant[] = "GKI-APATCH";
 

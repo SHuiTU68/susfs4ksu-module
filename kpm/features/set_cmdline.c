@@ -4,7 +4,7 @@
  *
  * WHAT NATIVE SUSFS DOES
  * ----------------------
- * kernel_patches/fs/susfs.c (v2.3.0) + patch in fs/proc/bootconfig.c:
+ * kernel_patches/fs/susfs.c (v2.4.0) + patch in fs/proc/bootconfig.c:
  *   - susfs_set_cmdline_or_bootconfig() stores the fake buffer and enables
  *     susfs_is_fake_cmdline_or_bootconfig_buffer_set (a static key).
  *   - susfs_spoof_cmdline_or_bootconfig(struct seq_file *m) does

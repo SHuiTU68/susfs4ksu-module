@@ -407,7 +407,7 @@ static inline long kpm_control(const char *ctl_args,
                     "(KernelPatch refused skip_origin).\n"
                     "[!] Commands do execute, but their return codes are "
                     "unavailable.\n"
-                    "[!] Update the KPM to v2.3.0+ (module release) and "
+                    "[!] Update the KPM to v2.4.0+ (module release) and "
                     "reload it.\n");
         }
         return 0;

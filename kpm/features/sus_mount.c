@@ -4,7 +4,7 @@
  *
  * WHAT NATIVE SUSFS DOES
  * ----------------------
- * kernel_patches/fs/susfs.c (v2.3.0):
+ * kernel_patches/fs/susfs.c (v2.4.0):
  *   - susfs_set_hide_sus_mnts_for_non_su_procs() arms a static key.
  *   - while armed, /proc/mounts, /proc/self/mountinfo and /proc/self/mountstats
  *     are opened with susfs_show_vfsmnt / susfs_show_mountinfo /

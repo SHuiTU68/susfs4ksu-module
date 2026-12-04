@@ -89,8 +89,8 @@ void *susfs_kzalloc(size_t size, gfp_t flags)
 /* KernelPatch's export-table query (kernel/base/symbol.c; KP_EXPORT_SYMBOL'd
  * and advertised in KP_FEATURES as "symbol_lookup_name").  Declared here rather
  * than by including KernelPatch's private <symbol.h>.  Exported since
- * KernelPatch 0.13.3, i.e. below the 0.13.9 floor this module already has
- * because of hook_syscalln_override, so importing it costs no compatibility. */
+ * KernelPatch 0.13.3, i.e. below the oldest KernelPatch this module supports,
+ * so importing it costs no compatibility. */
 extern unsigned long symbol_lookup_name(const char *name);
 
 /* KernelPatch's own version, packed as (major << 16) | (minor << 8) | patch
@@ -193,6 +193,48 @@ void susfs_ksym_init(void)
     if (p) susfs_kallsyms_by_suffix = (susfs_klns_t)p;
 }
 
+/* ===== syscall-hook compatibility shim =====
+ *
+ * KernelPatch 0.13.9 exports hook_syscalln_override(), whose callback may set
+ * skip_origin.  Current KernelPatch (commit 4034340 and later) removed that
+ * symbol and made plain hook_syscalln() skip_origin-capable.  A direct
+ * reference to either name would make the KPM unloadable on the other
+ * generation -- the loader has no weak symbols -- so resolve the old entry
+ * point through KernelPatch's export table and fall back to the compile-time
+ * hook_syscalln (exported by every generation this module supports). */
+typedef hook_err_t (*susfs_syscalln_hook_t)(int, int, void *, void *, void *);
+static susfs_syscalln_hook_t susfs_hook_syscalln_impl;
+
+int susfs_syscall_hook_init(void)
+{
+    unsigned long p = symbol_lookup_name("hook_syscalln_override");
+
+    if (p) {
+        susfs_hook_syscalln_impl = (susfs_syscalln_hook_t)p;
+        logki("susfs_kpm: syscall hooks: KernelPatch <= 0.13.9 "
+              "(hook_syscalln_override)\n");
+    } else {
+        susfs_hook_syscalln_impl = (susfs_syscalln_hook_t)hook_syscalln;
+        logki("susfs_kpm: syscall hooks: current KernelPatch "
+              "(hook_syscalln honours skip_origin)\n");
+    }
+    return 0;
+}
+
+int susfs_hook_syscalln(int nr, int narg, void *before, void *after,
+                        void *udata)
+{
+    if (!susfs_hook_syscalln_impl) susfs_syscall_hook_init();
+    return (int)susfs_hook_syscalln_impl(nr, narg, before, after, udata);
+}
+
+void susfs_unhook_syscalln(int nr, void *before, void *after)
+{
+    /* unhook_syscalln() removes the slot from whichever mechanism registered
+     * it (global dispatcher or per-syscall hooks) on both generations. */
+    unhook_syscalln(nr, before, after);
+}
+
 /* ===== text-protocol helpers ===== */
 
 static int hex_to_uint(const char *s, unsigned int *out) {
@@ -286,6 +328,9 @@ static long susfs_init(const char *args, const char *event, void *reserved)
      * in this function already goes through susfs_ksym() with the suffix scan
      * available.  See the version-tolerant resolution block above. */
     susfs_ksym_init();
+    /* Pick the skip_origin-capable syscall hook this KernelPatch exports
+     * (hook_syscalln_override on <= 0.13.9, hook_syscalln on current). */
+    susfs_syscall_hook_init();
 
     /* Resolve the kernel functions we need through kallsyms_lookup_name
      * (which IS exported by KernelPatch) instead of the unresolvable kf_*
@@ -433,6 +478,7 @@ static long susfs_init(const char *args, const char *event, void *reserved)
     rc |= susfs_sus_mount_init_hooks();
     rc |= susfs_sus_kstat_init_hooks();
     rc |= susfs_sus_map_init_hooks();
+    rc |= susfs_priority_uid_filter_init_hooks();
     rc |= susfs_set_uname_init_hooks();
     rc |= susfs_set_cmdline_init_hooks();
     rc |= susfs_avc_log_spoofing_init_hooks();
@@ -472,7 +518,8 @@ static long susfs_init(const char *args, const char *event, void *reserved)
                      "CONFIG_KSU_SUSFS_TRY_UMOUNT,"
                      "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT,"
                      "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT,"
-                     "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT");
+                     "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT,"
+                     "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER");
         /* Resolution diagnostics: which suffix-tolerant path is live, and the
          * KernelPatch version behind it.  Machine-parseable so a report from a
          * different kernel/APatch combination answers "why did symbol X not
@@ -488,20 +535,22 @@ static long susfs_init(const char *args, const char *event, void *reserved)
      * critical for WebUI functionality on APatch without a preset superkey.
      * See before_cmd_channel() below for details.
      *
-     * MUST use hook_syscalln_override(), NOT hook_syscalln():
-     * a callback may only suppress the real syscall (args->skip_origin=1,
-     * args->ret=<result>) when the slot was registered with allow_skip=1.
-     * hook_syscalln() registers with allow_skip=0, so KernelPatch refuses the
-     * skip and the real kcmp(pid1=<magic>,...) still executes — returning
-     * -ESRCH to userspace and making EVERY command look like a failure
-     * (this was the "susfs module not running" bug: reads worked because the
-     * reply buffer was still written, but userspace discarded it and fell
-     * back to dmesg/diag parsing, so the WebUI saw 1 of 14 features).
-     * hook_syscalln_override() sets allow_skip=1 + bypass_gate=1 and, when
-     * the global dispatcher is hooked at el0_svc_common (handler granularity
-     * unavailable), transparently falls back to the per-syscall mechanism,
-     * which implements skip_origin at handler granularity. */
-    hook_err_t hook_rc = hook_syscalln_override(__NR_kcmp, 5, before_cmd_channel, 0, 0);
+     * MUST use a skip_origin-capable registration: a callback may only
+     * suppress the real syscall (args->skip_origin=1, args->ret=<result>)
+     * when the slot allows it.  On KernelPatch <= 0.13.9 that requires
+     * hook_syscalln_override() (allow_skip=1 + bypass_gate=1); on current
+     * KernelPatch hook_syscalln_override() is gone and hook_syscalln()
+     * honours skip_origin itself.  susfs_hook_syscalln() picks the right one
+     * at runtime, so this single binary loads on both.
+     *
+     * Without the skip the real kcmp(pid1=<magic>,...) still executes and
+     * returns -ESRCH to userspace, making every command look failed (the
+     * "susfs module not running" bug: replies were written, but userspace
+     * discarded them and fell back to dmesg/diag parsing).  The optional
+     * 5th-arg result pointer below keeps the protocol working even then. */
+    hook_err_t hook_rc = (hook_err_t)susfs_hook_syscalln(__NR_kcmp, 5,
+                                                         before_cmd_channel,
+                                                         0, 0);
     if (hook_rc != HOOK_NO_ERR) {
         logke("susfs_kpm: failed to hook __NR_kcmp for cmd channel (rc=%d)\n",
               hook_rc);
@@ -510,14 +559,13 @@ static long susfs_init(const char *args, const char *event, void *reserved)
                          "WebUI features will not work (rc=%d)\n", hook_rc);
         }
     } else {
-        logki("susfs_kpm: cmd channel hooked on __NR_kcmp (override mode)\n");
+        logki("susfs_kpm: cmd channel hooked on __NR_kcmp (skip_origin mode)\n");
         if (susfs_printk) {
             susfs_printk("susfs_kpm: cmd_channel=enabled\n");
-            /* Machine-readable marker so scripts/userspace can tell an
-             * override-mode KPM (returns the real rc via skip_origin and via
-             * the optional 5th-arg result pointer) from an old one that
-             * leaked -ESRCH. */
-            susfs_printk("susfs_kpm: cmd_channel_mode=override\n");
+            /* Machine-readable marker: this KPM suppresses the real kcmp via
+             * a skip_origin-capable registration (old override hook or the
+             * current hook_syscalln), instead of leaking -ESRCH. */
+            susfs_printk("susfs_kpm: cmd_channel_mode=skip_origin\n");
         }
     }
 
@@ -527,8 +575,9 @@ static long susfs_init(const char *args, const char *event, void *reserved)
 static long susfs_exit(void *reserved)
 {
     logki("susfs_kpm: exit, unhooking everything\n");
-    unhook_syscalln(__NR_kcmp, before_cmd_channel, 0);
+    susfs_unhook_syscalln(__NR_kcmp, before_cmd_channel, 0);
     susfs_sus_path_cleanup();
+    susfs_priority_uid_filter_cleanup();
     susfs_open_redirect_cleanup();
     susfs_sus_mount_cleanup();
     susfs_sus_kstat_cleanup();
@@ -582,6 +631,9 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
         return susfs_add_sus_path(ARG(1), 0);
     case CMD_SUSFS_ADD_SUS_PATH_LOOP:
         return susfs_add_sus_path(ARG(1), 1);
+    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:
+        if (argc < 2) return -EINVAL;
+        return susfs_set_sus_path_uid_filter(ARG(1));
     case CMD_SUSFS_ADD_OPEN_REDIRECT:
         if (argc < 4) return -EINVAL;
         return susfs_add_open_redirect(ARG(1), ARG(2),
@@ -670,6 +722,9 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
     case CMD_SUSFS_ADD_SUS_MAP:
         if (argc < 2) return -EINVAL;
         return susfs_add_sus_map(ARG(1));
+    case CMD_SUSFS_SET_PRIORITY_UID_FILTER:
+        if (argc < 2) return -EINVAL;
+        return susfs_set_priority_uid_filter(ARG(1));
     case CMD_SUSFS_SET_UNAME:
         if (argc < 3) return -EINVAL;
         return susfs_set_uname(ARG(1), ARG(2));
@@ -745,17 +800,17 @@ KPM_EXIT(susfs_exit);
  * rc_out_is_armed()), and short-circuits the original kcmp syscall.
  * Non-magic calls pass through to the real kcmp unchanged.
  *
- * IMPORTANT — hook_syscalln_override() is mandatory here.  KernelPatch only
- * honours skip_origin for slots registered with allow_skip=1; plain
- * hook_syscalln() sets allow_skip=0, so the kernel keeps the real
- * kcmp(pid1=<magic>, pid2=<cmd_ptr>, ...) call, which returns -ESRCH
- * ("No such process") to userspace and made every command look failed.
- * Between that and the before-hook the reply buffer IS written, so reads
- * still returned data — which is exactly why the failure was silent: the
- * CLI saw rc=-1, discarded the buffer, and fell back to parsing dmesg (which
- * had already rotated) and then the diag file (which only stored the first
- * feature on its "features:" line).  Result: the WebUI reported 1 of 14
- * features and the module looked dead while the KPM was actually loaded.
+ * IMPORTANT — the registration must be skip_origin-capable.  On KernelPatch
+ * <= 0.13.9 only hook_syscalln_override() allows skip_origin; on current
+ * KernelPatch that symbol no longer exists and hook_syscalln() itself does.
+ * susfs_hook_syscalln() selects the right one at runtime.  Without a skip the
+ * kernel keeps the real kcmp(pid1=<magic>, pid2=<cmd_ptr>, ...) call, which
+ * returns -ESRCH ("No such process") to userspace and made every command look
+ * failed.  The reply buffer was still written, so reads returned data — which
+ * is exactly why the failure was silent: the CLI saw rc=-1, discarded the
+ * buffer, and fell back to parsing dmesg (which had already rotated) and then
+ * the diag file (which only stored the first feature on its "features:" line).
+ * Result: the WebUI reported 1 of 14 features while the KPM was loaded.
  *
  * rc_out_ptr makes the protocol independent of skip support: even if a
  * future kernel refuses skip_origin again, userspace still learns the real
@@ -842,7 +897,8 @@ static void before_cmd_channel(hook_fargs5_t *args, void *udata)
     }
 
     /* Short-circuit the original kcmp syscall; return rc as the result.
-     * Honoured thanks to hook_syscalln_override() (allow_skip=1). */
+     * Honoured because the slot was registered through susfs_hook_syscalln()
+     * (skip_origin-capable on both KernelPatch generations). */
     args->skip_origin = 1;
     args->ret = (uint64_t)(long)rc;
 }

@@ -98,9 +98,27 @@ extern susfs_klns_t susfs_kallsyms_by_suffix;
 void susfs_ksym_init(void);
 unsigned long susfs_ksym(const char *name);
 
+/* ===== syscall-hook compatibility shim =====
+ *
+ * KernelPatch renamed its skip_origin-capable syscall hook:
+ *   <= 0.13.9        hook_syscalln_override()   (exported)
+ *   >= master 4034340 hook_syscalln()            (honours skip_origin itself)
+ * and hook_syscalln_override() no longer exists, so a KPM that references it
+ * directly fails to load on current KernelPatch.  Both entry points have the
+ * same signature; the shim picks whichever the *running* KernelPatch exports
+ * via symbol_lookup_name(), so one binary loads on either generation.
+ *
+ * Always pair it with unhook_syscalln(): it removes a slot from either the
+ * global dispatcher or the per-syscall mechanism, depending on how the slot
+ * was registered. */
+int  susfs_syscall_hook_init(void);
+int  susfs_hook_syscalln(int nr, int narg, void *before, void *after,
+                         void *udata);
+void susfs_unhook_syscalln(int nr, void *before, void *after);
+
 /* ===== Command codes =====
  *
- * This table is a byte-for-byte mirror of the authoritative susfs v2.3.0
+ * This table is a byte-for-byte mirror of the authoritative susfs v2.4.0
  * table in  luyanci/susfs4oki  kernel_patches/include/linux/susfs_def.h
  * (the reference implementation this KPM reimplements).  Keeping the exact
  * numeric values means:
@@ -119,6 +137,7 @@ unsigned long susfs_ksym(const char *name);
 #define CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH      0x55551 /* [deprecated] */
 #define CMD_SUSFS_SET_SDCARD_ROOT_PATH            0x55552 /* [deprecated] */
 #define CMD_SUSFS_ADD_SUS_PATH_LOOP               0x55553
+#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER         0x55554
 #define CMD_SUSFS_ADD_SUS_MOUNT                   0x55560 /* [deprecated] */
 #define CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS  0x55561
 /* Legacy alias kept so older in-tree code (and out-of-tree callers) still
@@ -141,6 +160,7 @@ unsigned long susfs_ksym(const char *name);
 #define CMD_SUSFS_SUS_SU                          0x60000 /* [deprecated] */
 #define CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING         0x60010
 #define CMD_SUSFS_ADD_SUS_MAP                     0x60020
+#define CMD_SUSFS_SET_PRIORITY_UID_FILTER         0x60030
 /* KPM-only extension — NOT part of stock susfs (0x55563 is an unused hole
  * in susfs_def.h, so it cannot collide with a future stock command that
  * stays below 0x55570).  Tells the KPM to mark the bind mounts it tracks
@@ -166,7 +186,7 @@ unsigned long susfs_ksym(const char *name);
 
 /* KPM identity exposed to userspace.
  * VERSION tracks the upstream susfs release this KPM reimplements
- * (currently v2.3.0) so that:
+ * (currently v2.4.0) so that:
  *   - The WebUI kernel-support status page shows the 4 try_umount / auto-*
  *     features as "Deprecated" (their deprecated threshold is 2.0.0 in the
  *     WebUI JS).  This is honest: this KPM implements them via a hybrid
@@ -188,7 +208,7 @@ unsigned long susfs_ksym(const char *name);
  * module's own KPM (see post-fs-data.sh), so bump this whenever the KPM is
  * rebuilt and shipped in a module release. */
 #define SUSFS_KPM_NAME    "susfs_kpm"
-#define SUSFS_KPM_VERSION "2.3.1"
+#define SUSFS_KPM_VERSION "2.4.0"
 #define SUSFS_KPM_VARIANT "GKI-APATCH"
 
 /* UID schemes for open_redirect (mirror upstream enum) */
@@ -208,8 +228,24 @@ struct sus_map_entry;
 
 /* features/sus_path.c */
 int susfs_add_sus_path(const char *path, int is_loop);
+/* App UID whitelist for sus_path (upstream CMD_SUSFS_SET_SUS_PATH_UID_FILTER).
+ * The wire payload is a comma-separated list of *numeric app UIDs* (10000-19999)
+ * because a KPM cannot switch to the KernelSU SELinux domain to read
+ * /data/system/packages.list; ksu_susfs resolves package names in userspace and
+ * sends the resulting UIDs.  An empty list keeps the filter active with an empty
+ * bitmap, exactly like upstream when every package failed to resolve. */
+int susfs_set_sus_path_uid_filter(const char *uid_csv);
 void susfs_sus_path_cleanup(void);
 int susfs_sus_path_init_hooks(void);
+
+/* features/priority_uid_filter.c */
+/* Hide the listed app UIDs from getpriority/setpriority and ioprio_get/set for
+ * callers with uid >= 10000 (upstream CMD_SUSFS_SET_PRIORITY_UID_FILTER).
+ * Payload is a comma-separated numeric UID list, resolved from package names by
+ * ksu_susfs for the same reason as above. */
+int susfs_set_priority_uid_filter(const char *uid_csv);
+void susfs_priority_uid_filter_cleanup(void);
+int susfs_priority_uid_filter_init_hooks(void);
 
 /* features/open_redirect.c */
 int susfs_add_open_redirect(const char *target, const char *redirected, int uid_scheme);

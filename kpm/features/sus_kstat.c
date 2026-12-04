@@ -4,7 +4,7 @@
  *
  * WHAT NATIVE SUSFS DOES
  * ----------------------
- * kernel_patches/fs/susfs.c (v2.3.0):
+ * kernel_patches/fs/susfs.c (v2.4.0):
  *   - susfs_sus_kstat_spoof_generic_fillattr() rewrites the struct kstat that
  *     generic_fillattr() just produced, gated on
  *     test_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags).

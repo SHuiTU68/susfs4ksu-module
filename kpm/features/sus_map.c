@@ -4,7 +4,7 @@
  *
  * WHAT NATIVE SUSFS DOES
  * ----------------------
- * kernel_patches/fs/susfs.c (v2.3.0):
+ * kernel_patches/fs/susfs.c (v2.4.0):
  *   - susfs_add_sus_map() resolves the path with kern_path() and sets
  *     AS_FLAGS_SUS_MAP (bit 39) in inode->i_mapping->flags.
  *   - the patch inserts `if (SUSFS_IS_INODE_SUS_MAP(inode)) return;` into

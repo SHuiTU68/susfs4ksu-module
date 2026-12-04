@@ -23,19 +23,19 @@ jobs:
           # Full 40-char SHA required: short SHAs trigger a branch/tag glob
           # in actions/checkout's fetch refspec and fail with exit code 1.
           #
-          # 2026-09-24 ("bypass Shadow Call Stack").  Pinned to the KernelPatch
-          # generation that the APatch app currently embeds, because the KPM's
-          # undefined symbols are resolved at LOAD time against the *runtime*
-          # KernelPatch: using a header that declares a symbol the device's
-          # KernelPatch does not export makes the whole KPM fail to load.
+          # 2026-12-04 master.  KernelPatch commit 4034340 ("preserve
+          # hook_syscalln for KPM, export hook_syscalln_gated, ...") removed
+          # hook_syscalln_override() and made plain hook_syscalln() honour
+          # skip_origin.  The KPM no longer references either name directly:
+          # susfs_hook_syscalln() resolves hook_syscalln_override through
+          # symbol_lookup_name() when the running KernelPatch still exports it
+          # (<= 0.13.9) and otherwise uses hook_syscalln, so the binary built
+          # against this header set loads on both generations.
           #
-          # It must be >= 2dc68c2 (2026-09-11, "syscall: one gated dispatcher
-          # hook instead of per-syscall hooks") - that commit introduced
-          # hook_syscalln_override() and the `allow_skip` gate in
-          # syscall_dispatch_before(), both of which susfs_kpm.c depends on:
-          # only a slot registered with allow_skip=1 may suppress the real
-          # syscall, and hook_syscalln() registers with allow_skip=0.
-          ref: b51197aaba8f2272dd8a3e30c85698a29aa928c9
+          # Do not move this pin without re-checking the undefined-symbol list
+          # of the built .kpm (llvm-nm -u): every symbol there must be
+          # exported by the *runtime* KernelPatch embedded in APatch.
+          ref: 31a34a508b4b98f722e06e9f2e657711091ac0cc
           path: KernelPatch
 
       - name: Install clang & lld for KPM cross-compile

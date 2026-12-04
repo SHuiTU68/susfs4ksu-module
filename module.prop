@@ -1,8 +1,8 @@
 id=susfs4ksu
 name=SUSFS-FOR-APATCH-KPM
-version=v2.3.0-KPM-R30
-versionCode=200300030
-kpmVersion=2.3.1
+version=v2.4.0-KPM-R31
+versionCode=200400031
+kpmVersion=2.4.0
 author=sidex15 & simonpunk (KPM port)
 description=susfs reimplementation for APatch via KernelPatch Module (KPM). Targets android15-6.6 GKI. No sus_su.
 banner=banner.png

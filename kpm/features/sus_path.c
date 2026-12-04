@@ -142,6 +142,42 @@ static struct sus_path_entry *sp_bucket[SP_NBUCKET];
 static struct sus_path_entry *sp_short;    /* len < 8, or non-absolute */
 static int sp_maxlen;
 
+/* ===== sus_path uid filter (upstream v2.4.0) =====
+ *
+ * Upstream stores a 10000-bit bitmap of app UIDs (10000-19999) and hides a
+ * sus_path only from UIDs that are NOT in it.  The bitmap is built from
+ * package names in the kernel; a KPM cannot switch to the KernelSU SELinux
+ * domain to read /data/system/packages.list, so ksu_susfs resolves the names
+ * in userspace and sends numeric UIDs over the command channel.
+ *
+ * Publication is lock-free for readers: the setter fills a new bitmap, then
+ * publishes it with a release store; readers use an acquire load.  Old
+ * bitmaps are retained until cleanup (unload) so a racing reader can never
+ * touch freed memory.
+ */
+#define SP_UID_MIN      10000
+#define SP_UID_MAX      19999
+#define SP_UID_NUM      (SP_UID_MAX - SP_UID_MIN + 1)
+#define SP_UID_LONGS    ((SP_UID_NUM + 63) / 64)
+
+struct sp_uid_bitmap {
+    struct sp_uid_bitmap *next;                 /* retained list */
+    unsigned long bits[SP_UID_LONGS];
+};
+
+static struct sp_uid_bitmap *sp_uid_filter;     /* published pointer */
+static struct sp_uid_bitmap *sp_uid_all;        /* every allocation */
+static DEFINE_SPINLOCK(sp_uid_lock);
+
+static int sp_uid_test(const struct sp_uid_bitmap *bm, unsigned int app_id)
+{
+    unsigned int bit;
+
+    if (!bm || app_id < SP_UID_MIN || app_id > SP_UID_MAX) return 0;
+    bit = app_id - SP_UID_MIN;
+    return (int)((bm->bits[bit >> 6] >> (bit & 63)) & 1UL);
+}
+
 /* byte masks for the 32-byte prefix compare (sp_mask[n] keeps n bytes) */
 static const uint64_t sp_mask[9] = {
     0ull,
@@ -172,14 +208,25 @@ static int path_matches(const char *target, int target_len,
     return target[entry_len] == '/';
 }
 
-/* Returns 1 if the calling process should see this path hidden. */
+/* Returns 1 if the calling process should see this path hidden.
+ *
+ * uid >= 10000 is an app process.  Work-profile apps report 10<user><appid>,
+ * so compare the app id (uid % 100000) like upstream.  Isolated processes
+ * (uid >= 90000) are never allowed to see sus paths -- upstream commit
+ * b41077f ("sus_path: Fix wrong logic for isolated process") changed the
+ * earlier whitelist from true to false and this is that fix.  When a
+ * sus_path uid filter has been set, only the listed app UIDs keep visibility;
+ * without a filter every app process is hidden from. */
 static int caller_should_hide(void)
 {
-    /* uid >= 10000 indicates an app process; the "umounted" flag is set
-     * by APatch's module mount isolation.  We approximate by checking uid
-     * here; a more accurate check would inspect TIF_PROC_UMOUNTED. */
-    uid_t uid = current_uid();
-    return uid >= 10000;
+    struct sp_uid_bitmap *bm;
+    unsigned int app_id = (unsigned int)current_uid() % 100000;
+
+    if (app_id < 10000) return 0;
+    if (app_id >= 90000) return 1;
+
+    bm = __atomic_load_n(&sp_uid_filter, __ATOMIC_ACQUIRE);
+    return !sp_uid_test(bm, app_id);
 }
 
 /* ------------------------------------------------------------------ index */
@@ -390,6 +437,56 @@ static void sp_syscall_fallback(hook_fargs8_t *args, void *udata)
     (void)udata;
 }
 
+/* Parse a comma-separated numeric UID list into a fresh bitmap and publish it.
+ * Empty items are ignored; any non-numeric/out-of-range item rejects the whole
+ * update so userspace sees a definite error instead of a half-applied filter. */
+int susfs_set_sus_path_uid_filter(const char *uid_csv)
+{
+    struct sp_uid_bitmap *bm;
+    const char *p = uid_csv;
+
+    if (!p) return -EINVAL;
+
+    bm = susfs_kzalloc(sizeof(*bm), SUSFS_GFP_KERNEL);
+    if (!bm) return -ENOMEM;
+
+    while (*p) {
+        unsigned long v = 0;
+        int digits = 0;
+
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (unsigned long)(*p - '0');
+            p++;
+            digits = 1;
+        }
+        if (!digits || v < SP_UID_MIN || v > SP_UID_MAX) {
+            susfs_kfree(bm);
+            return -EINVAL;
+        }
+        {
+            unsigned int bit = (unsigned int)(v - SP_UID_MIN);
+            bm->bits[bit >> 6] |= 1UL << (bit & 63);
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != ',') {
+            susfs_kfree(bm);
+            return -EINVAL;
+        }
+    }
+
+    /* Retain the old allocation for racing readers (freed at cleanup). */
+    susfs__raw_spin_lock(&sp_uid_lock);
+    bm->next = sp_uid_all;
+    sp_uid_all = bm;
+    susfs__raw_spin_unlock(&sp_uid_lock);
+    __atomic_store_n(&sp_uid_filter, bm, __ATOMIC_RELEASE);
+
+    logki("susfs_kpm: set_sus_path_uid_filter: %s\n", uid_csv);
+    return 0;
+}
+
 int susfs_add_sus_path(const char *path, int is_loop)
 {
     struct sus_path_entry *e;
@@ -439,7 +536,7 @@ static void sp_add_fallback(int nr, const char *why)
     hook_err_t err;
 
     if (sp_fb_n >= SP_MAX_FB) return;
-    err = hook_syscalln_override(nr, 4, sp_syscall_fallback, 0, 0);
+    err = (hook_err_t)susfs_hook_syscalln(nr, 4, sp_syscall_fallback, 0, 0);
     if (err != HOOK_NO_ERR) {
         logke("susfs_kpm: sus_path: fallback hook syscall %d failed: %d\n",
               nr, err);
@@ -573,8 +670,22 @@ void susfs_sus_path_cleanup(void)
         do_statx_addr = 0;
     }
     for (i = 0; i < sp_fb_n; i++)
-        unhook_syscalln(sp_fb_nr[i], (void *)sp_syscall_fallback, 0);
+        susfs_unhook_syscalln(sp_fb_nr[i], (void *)sp_syscall_fallback, 0);
     sp_fb_n = 0;
+
+    /* Drop the uid filter.  Readers are gone (hooks unhooked above), so the
+     * retained bitmaps can be freed now. */
+    __atomic_store_n(&sp_uid_filter, (struct sp_uid_bitmap *)0, __ATOMIC_RELEASE);
+    susfs__raw_spin_lock(&sp_uid_lock);
+    {
+        struct sp_uid_bitmap *b, *bn;
+        for (b = sp_uid_all; b; b = bn) {
+            bn = b->next;
+            susfs_kfree(b);
+        }
+        sp_uid_all = 0;
+    }
+    susfs__raw_spin_unlock(&sp_uid_lock);
 
     /* Readers take this lock for the (rare) bucket-hit path, so freeing
      * under it is safe even though the empty-bucket fast path is lockless. */

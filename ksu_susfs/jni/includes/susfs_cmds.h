@@ -3,7 +3,7 @@
  *
  * Mirrors the authoritative kernel table in
  *   luyanci/susfs4oki  kernel_patches/include/linux/susfs_def.h
- * (susfs v2.3.0, the reference implementation this APatch KPM reimplements).
+ * (susfs v2.4.0, the reference implementation this APatch KPM reimplements).
  *
  * Why this file exists: upstream susfs4ksu-module re-`#define`s the CMD_*
  * values inside every feature .c file.  That made it easy for the APatch KPM
@@ -30,6 +30,7 @@
 #define CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH      0x55551 /* [deprecated] */
 #define CMD_SUSFS_SET_SDCARD_ROOT_PATH            0x55552 /* [deprecated] */
 #define CMD_SUSFS_ADD_SUS_PATH_LOOP               0x55553
+#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER         0x55554
 
 /* ===== mounts ===== */
 #define CMD_SUSFS_ADD_SUS_MOUNT                   0x55560 /* [deprecated] */
@@ -63,6 +64,7 @@
 /* ===== newer features ===== */
 #define CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING         0x60010
 #define CMD_SUSFS_ADD_SUS_MAP                     0x60020
+#define CMD_SUSFS_SET_PRIORITY_UID_FILTER         0x60030
 
 /* ===== KPM-only extension (NOT part of stock susfs) =====
  * Stock susfs has no equivalent: upstream implements

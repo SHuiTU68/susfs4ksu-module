@@ -88,7 +88,7 @@ echo "susfs4ksu/post-fs-data: kpm_store=$kpm_store_state src=$KPM_SRC store=$KPM
 #
 # Version expected by this module release (single source: module.prop).
 KPM_EXPECTED_VERSION=$(sed -n 's/^kpmVersion=//p' ${MODDIR}/module.prop 2>/dev/null | head -1)
-[ -z "$KPM_EXPECTED_VERSION" ] && KPM_EXPECTED_VERSION=2.3.0
+[ -z "$KPM_EXPECTED_VERSION" ] && KPM_EXPECTED_VERSION=2.4.0
 
 susfs_features=""
 version=""
@@ -128,7 +128,7 @@ if [ "$kpm_source" = "none" ] && [ $kpm_in_dmesg -eq 1 ]; then
 	if [ -n "$_features_line" ]; then
 		susfs_features=$(echo "$_features_line" | sed 's/.*features=//' | tr ',' '\n')
 	fi
-	# Parse version from dmesg cache: "version=2.3.0"
+	# Parse version from dmesg cache: "version=2.4.0"
 	_version_line=$(grep 'susfs_kpm: version=' "$dmesg_cache" | tail -1)
 	if [ -n "$_version_line" ]; then
 		version=$(echo "$_version_line" | sed 's/.*version=//;s/ .*//')

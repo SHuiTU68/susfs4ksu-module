@@ -103,6 +103,7 @@ KPM_SRCS := \
     features/sus_mount.c \
     features/sus_kstat.c \
     features/sus_map.c \
+    features/priority_uid_filter.c \
     features/set_uname.c \
     features/set_cmdline.c \
     features/flags.c \

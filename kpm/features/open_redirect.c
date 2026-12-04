@@ -4,7 +4,7 @@
  *
  * WHAT NATIVE SUSFS DOES
  * ----------------------
- * kernel_patches/fs/susfs.c (v2.3.0) + patch hunks in fs/namei.c:
+ * kernel_patches/fs/susfs.c (v2.4.0) + patch hunks in fs/namei.c:
  *   - add_open_redirect(target, redirected, uid_scheme) resolves BOTH paths
  *     with kern_path() and stores target_ino/dev + redirected_ino/dev, then
  *     marks *both* inodes with AS_FLAGS_OPEN_REDIRECT (bit 36).
