@@ -220,12 +220,19 @@ static int path_matches(const char *target, int target_len,
 static int caller_should_hide(void)
 {
     struct sp_uid_bitmap *bm;
-    unsigned int app_id = (unsigned int)current_uid() % 100000;
+    unsigned int uid = (unsigned int)current_uid();
+    unsigned int app_id;
 
+    /* Called on every app open/openat/stat/access before the path is even
+     * hashed, so keep the no-filter case branch-only: single-user uid values
+     * (< 100000) need no division, and a NULL bitmap means every app hides. */
+    if (uid < 10000) return 0;
+    app_id = uid < 100000 ? uid : uid % 100000;
     if (app_id < 10000) return 0;
     if (app_id >= 90000) return 1;
 
     bm = __atomic_load_n(&sp_uid_filter, __ATOMIC_ACQUIRE);
+    if (!bm) return 1;
     return !sp_uid_test(bm, app_id);
 }
 
