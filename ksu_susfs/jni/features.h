@@ -4,6 +4,7 @@
 #include "features/sus_path.h"
 #include "features/sus_path_uid_filter.h"
 #include "features/priority_uid_filter.h"
+#include "features/selinux_hide.h"
 #include "features/sus_kstat.h"
 #include "features/sus_mount.h"
 #include "features/sus_map.h"

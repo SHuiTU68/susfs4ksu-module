@@ -161,6 +161,9 @@ void susfs_unhook_syscalln(int nr, void *before, void *after);
 #define CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING         0x60010
 #define CMD_SUSFS_ADD_SUS_MAP                     0x60020
 #define CMD_SUSFS_SET_PRIORITY_UID_FILTER         0x60030
+/* APatch-only extension (no upstream susfs equivalent): bridge to the
+ * KernelPatch built-in selinux_hide feature.  args: "status" | "1" | "0". */
+#define CMD_SUSFS_SELINUX_HIDE                    0x30000
 /* KPM-only extension — NOT part of stock susfs (0x55563 is an unused hole
  * in susfs_def.h, so it cannot collide with a future stock command that
  * stays below 0x55570).  Tells the KPM to mark the bind mounts it tracks
@@ -246,6 +249,28 @@ int susfs_sus_path_init_hooks(void);
 int susfs_set_priority_uid_filter(const char *uid_csv);
 void susfs_priority_uid_filter_cleanup(void);
 int susfs_priority_uid_filter_init_hooks(void);
+
+/* features/selinux_hide.c -- bridge to KernelPatch's built-in selinux_hide.
+ *
+ * Upstream susfs v2.4.0's selinux_hide lives in KernelSU: it keeps a clean
+ * copy of the boot sepolicy and answers app (uid >= 10000) queries to
+ * /sys/fs/selinux/{context,access,status,policy} and selinux setxattr /
+ * setprocattr against it, hiding the manager's policy modifications.
+ *
+ * APatch's KernelPatch already implements that feature (and more: it also
+ * snapshots the policy at post-fs-data "before").  A KPM cannot take that
+ * snapshot itself -- the needed KP internals are not exported -- so instead
+ * of duplicating the whole mechanism we drive KP's implementation through
+ * kp_control_feature_sc(), which is exported to KPMs on both 0.13.9 and
+ * current KernelPatch.  That symbol reads the feature name from userspace,
+ * so the caller's out buffer is used as scratch space for "selinux_hide".
+ *
+ * 'arg' is "status" (default) to query, "1"/"on"/"enable" to enable, or
+ * "0"/"off"/"disable" to disable.  Returns 1/0 for a status query (or a
+ * negative errno, notably -EAGAIN when KP had no clean-policy snapshot
+ * because /data/adb/ap/selinux_hide did not exist at post-fs-data). */
+int susfs_selinux_hide_init(void);
+int susfs_selinux_hide_ctl(const char *arg, void *scratch, int scratch_len);
 
 /* features/open_redirect.c */
 int susfs_add_open_redirect(const char *target, const char *redirected, int uid_scheme);

@@ -479,6 +479,9 @@ static long susfs_init(const char *args, const char *event, void *reserved)
     rc |= susfs_sus_kstat_init_hooks();
     rc |= susfs_sus_map_init_hooks();
     rc |= susfs_priority_uid_filter_init_hooks();
+    /* Optional bridge; a missing KernelPatch export must not mark the whole
+     * KPM degraded, so its return value is logged inside and ignored here. */
+    susfs_selinux_hide_init();
     rc |= susfs_set_uname_init_hooks();
     rc |= susfs_set_cmdline_init_hooks();
     rc |= susfs_avc_log_spoofing_init_hooks();
@@ -725,6 +728,13 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
     case CMD_SUSFS_SET_PRIORITY_UID_FILTER:
         if (argc < 2) return -EINVAL;
         return susfs_set_priority_uid_filter(ARG(1));
+    case CMD_SUSFS_SELINUX_HIDE:
+        /* out_msg doubles as scratch for the feature name: KernelPatch's
+         * kp_control_feature_sc() reads it from userspace.  Callers that
+         * only need the state must pass an out buffer (ksu_susfs uses 64
+         * bytes); kpm_send() alone (out_msg == NULL) is rejected. */
+        return susfs_selinux_hide_ctl(argc >= 2 ? ARG(1) : "",
+                                      out_msg, outlen);
     case CMD_SUSFS_SET_UNAME:
         if (argc < 3) return -EINVAL;
         return susfs_set_uname(ARG(1), ARG(2));
