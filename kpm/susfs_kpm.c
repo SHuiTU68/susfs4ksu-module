@@ -494,15 +494,14 @@ static long susfs_init(const char *args, const char *event, void *reserved)
      * treats init() failure as a fatal "KPM load failed". */
     int rc = 0;
     if (susfs_builtin_kernel_susfs) {
-        /* Companion mode: the kernel patch owns sus_path/sus_kstat/sus_map/
-         * uname/cmdline/priority.  Keep the mount-hiding seq_ops hooks (the
-         * patch's sus_mount needs KernelSU's mnt_id range and is inert here)
-         * plus the KernelPatch-only AVC / selinux_hide features. */
-        rc |= susfs_sus_mount_init_hooks();
+        /* Companion mode: the kernel patch implements every susfs feature at
+         * source level, so do not install any susfs inline hook (sus_path,
+         * sus_mount, sus_kstat, sus_map, ...).  Keep only what a plain source
+         * patch cannot provide: AVC log spoofing and selinux_hide. */
         susfs_selinux_hide_init();
         susfs_avc_log_spoofing_init_hooks();
         logki("susfs_kpm: companion mode (in-kernel susfs), "
-              "installed sus_mount + selinux_hide + avc_log_spoofing\n");
+              "installed selinux_hide + avc_log_spoofing only\n");
     } else {
         rc |= susfs_sus_path_init_hooks();
         rc |= susfs_open_redirect_init_hooks();
@@ -654,20 +653,15 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
         return -EINVAL;
     }
 
-    /* Companion mode: the kernel patch owns sus_path/sus_kstat/sus_map/
-     * uname/cmdline/priority.  Mount hiding cannot work there (upstream's
-     * sus_mount keys off KernelSU's mnt_id range), so the KPM keeps its own
-     * seq_ops hooks for that, plus AVC spoofing and selinux_hide.  Returning
-     * -ENOSYS makes ksu_susfs retry the command on the patch's reboot()
-     * channel (see kernel_call.h). */
+    /* Companion mode: the kernel patch owns the whole susfs filesystem side,
+     * so no susfs inline hook is installed here at all.  Only the two
+     * KernelPatch-level features remain: the audit_log_format() hook used for
+     * AVC log spoofing and the selinux_hide bridge.  Returning -ENOSYS makes
+     * ksu_susfs retry the command on the patch's reboot() channel (see
+     * kernel_call.h). */
     if (susfs_builtin_kernel_susfs &&
         cmd != CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING &&
-        cmd != CMD_SUSFS_SELINUX_HIDE &&
-        cmd != CMD_SUSFS_ADD_SUS_MOUNT &&
-        cmd != CMD_SUSFS_ADD_TRY_UMOUNT &&
-        cmd != CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT &&
-        cmd != CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS &&
-        cmd != CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE) {
+        cmd != CMD_SUSFS_SELINUX_HIDE) {
         return -ENOSYS;
     }
 
