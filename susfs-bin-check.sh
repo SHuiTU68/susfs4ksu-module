@@ -1,6 +1,7 @@
 #!/bin/sh
-SUSFS_BIN=/data/adb/ap/bin/ksu_susfs
-TMPDIR=/data/adb/ap/susfs4ksu
+MODDIR=/data/adb/modules/susfs4ksu
+. ${MODDIR}/utils.sh
+TMPDIR=$PERSISTENT_DIR
 
 download() { busybox wget -T 1 --no-check-certificate -qO - "$1"; }
 if command -v curl > /dev/null 2>&1; then

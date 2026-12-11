@@ -68,16 +68,16 @@
 /* APatch-only extension: bridge to KernelPatch's built-in selinux_hide. */
 #define CMD_SUSFS_SELINUX_HIDE                    0x30000
 
-/* ===== KPM-only extension (NOT part of stock susfs) =====
- * Stock susfs has no equivalent: upstream implements
- * auto_add_try_umount_for_bind_mount entirely in userspace (post-fs-data.sh
- * walks /proc/mounts and calls add_try_umount per entry).  This KPM exposes
- * a single advisory command that tells the kernel module to mark the bind
- * mounts it already knows about, which the userspace half then detaches.
+/* ===== Extension shared by the KPM and the standalone kernel patch =====
+ * Upstream implements auto_add_try_umount_for_bind_mount entirely in
+ * userspace (post-fs-data.sh walks /proc/mounts and calls add_try_umount per
+ * entry).  The susfs_kpm companion and the standalone patch both implement
+ * this single advisory command, which makes the kernel walk the caller's and
+ * init's mount namespace and register the bind mounts it finds (hide only).
  * 0x55563 is an unused hole in susfs_def.h, so it can never collide with a
  * future stock command that is still below 0x55570.  Keep it outside the
  * documented ranges when reviewing.
  */
-#define CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT 0x55563 /* KPM-only */
+#define CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT 0x55563 /* KPM + standalone kernel patch */
 
 #endif /* SUSFS_CMDS_H */

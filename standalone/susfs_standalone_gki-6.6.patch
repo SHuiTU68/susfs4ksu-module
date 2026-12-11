@@ -57,10 +57,10 @@ index b5a942519a79..2253011711ae 100644
  				break;
  
 diff --git a/fs/Kconfig b/fs/Kconfig
-index 2fb08d05d158..8a9c168ce50d 100644
+index 2fb08d05d158..28eba716177b 100644
 --- a/fs/Kconfig
 +++ b/fs/Kconfig
-@@ -405,4 +405,109 @@ source "fs/unicode/Kconfig"
+@@ -405,4 +405,117 @@ source "fs/unicode/Kconfig"
  config IO_WQ
  	bool
  
@@ -97,7 +97,15 @@ index 2fb08d05d158..8a9c168ce50d 100644
 +	    Register them with the userspace tool:
 +	      add_sus_mount <path>              hide only
 +	      add_try_umount <path> <0|1>       mode 1 also detaches the mount
-+	    (equivalent to `umount -l` in the caller's mount namespace).
++	      auto_add_try_umount_for_bind_mount
++	                                        register every bind mount found in
++	                                        the caller's / init's namespace
++	  - Mode 1 detaches from init's mount namespace first (the view apps
++	    inherit) and then from the caller's, so it also works when the root
++	    manager runs its scripts in a private mount namespace.
++	  - "umount_for_zygote_iso_service 1" detaches the registered mounts in
++	    each isolated-service (uid 90000-99999) child after giving it a
++	    private mount namespace.
 +	  - Hiding is armed by "hide_sus_mnts_for_non_su_procs 1", normally in
 +	    post-fs-data.sh; the uid-0 manager and su shell still see everything.
 +	  - No KernelSU is required: the mount list is matched by mnt_id and by
@@ -626,7 +634,7 @@ index 5f45d9b2f84d..99382321cf47 100644
  	do_delayed_call(&done);
  	return res;
 diff --git a/fs/namespace.c b/fs/namespace.c
-index 23005b91f734..9f4306645719 100644
+index 23005b91f734..e93f16a8c714 100644
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
 @@ -32,12 +32,22 @@
@@ -907,7 +915,78 @@ index 23005b91f734..9f4306645719 100644
  	atomic_inc(&sb->s_active);
  	mnt->mnt.mnt_idmap = mnt_idmap_get(mnt_idmap(&old->mnt));
  
-@@ -3816,6 +4028,9 @@ struct mnt_namespace *copy_mnt_ns(unsigned long flags, struct mnt_namespace *ns,
+@@ -2153,6 +2365,70 @@ int iterate_mounts(int (*f)(struct vfsmount *, void *), void *arg,
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_APSUSFS_SUS_MOUNT
++/* Superblocks whose mounts are infrastructure, never manager bind mounts.
++ * Filtering them here keeps the 64-slot susfs try_umount list for the mounts
++ * the manager actually created. */
++static bool susfs_is_pseudo_fs(const struct super_block *sb)
++{
++	switch (sb->s_magic) {
++	case PROC_SUPER_MAGIC:
++	case SYSFS_MAGIC:
++	case DEVPTS_SUPER_MAGIC:
++	case DEBUGFS_MAGIC:
++	case TRACEFS_MAGIC:
++	case CGROUP_SUPER_MAGIC:
++	case CGROUP2_SUPER_MAGIC:
++#ifdef SELINUX_MAGIC
++	case SELINUX_MAGIC:
++#endif
++	case SECURITYFS_MAGIC:
++	case BPF_FS_MAGIC:
++	case BINFMTFS_MAGIC:
++	case PSTOREFS_MAGIC:
++	case NSFS_MAGIC:
++		return true;
++	default:
++		return false;
++	}
++}
++
++/* Collect the roots of candidate bind mounts in @ns: mounts whose root is a
++ * subtree of the superblock (mnt_root != sb->s_root), i.e. the shape of a
++ * Magisk/KernelSU/APatch module file/dir bind.  Mounts of a filesystem root
++ * are indistinguishable from the original mount, and overlay mounts already
++ * have mnt_root == sb->s_root, so both are left to the per-path registration
++ * the module scripts perform.
++ *
++ * The caller owns the returned references (mntget + dget) and must drop them
++ * with path_put().  namespace_sem is taken here because it is file-static and
++ * fs/susfs.c cannot lock it itself. */
++int susfs_collect_bind_mounts(struct mnt_namespace *ns, struct path *paths, int max)
++{
++	struct mount *mnt;
++	int n = 0;
++
++	down_read(&namespace_sem);
++	lock_ns_list(ns);
++	list_for_each_entry(mnt, &ns->list, mnt_list) {
++		if (n >= max)
++			break;
++		if (mnt == ns->root)
++			continue;
++		if (mnt->mnt.mnt_root == mnt->mnt.mnt_sb->s_root)
++			continue;
++		if (susfs_is_pseudo_fs(mnt->mnt.mnt_sb))
++			continue;
++		paths[n].mnt = mntget(&mnt->mnt);
++		paths[n].dentry = dget(mnt->mnt.mnt_root);
++		n++;
++	}
++	unlock_ns_list(ns);
++	up_read(&namespace_sem);
++	return n;
++}
++#endif // #ifdef CONFIG_APSUSFS_SUS_MOUNT
++
+ static void lock_mnt_tree(struct mount *mnt)
+ {
+ 	struct mount *p;
+@@ -3816,6 +4092,9 @@ struct mnt_namespace *copy_mnt_ns(unsigned long flags, struct mnt_namespace *ns,
  	copy_flags = CL_COPY_UNBINDABLE | CL_EXPIRE;
  	if (user_ns != ns->user_ns)
  		copy_flags |= CL_SHARED_TO_SLAVE;
@@ -917,7 +996,7 @@ index 23005b91f734..9f4306645719 100644
  	new = copy_tree(old, old->mnt.mnt_root, copy_flags);
  	if (IS_ERR(new)) {
  		namespace_unlock();
-@@ -5071,3 +5286,43 @@ static int __init init_fs_namespace_sysctls(void)
+@@ -5071,3 +5350,43 @@ static int __init init_fs_namespace_sysctls(void)
  fs_initcall(init_fs_namespace_sysctls);
  
  #endif /* CONFIG_SYSCTL */
@@ -2163,10 +2242,10 @@ index 7cca243b17be..683112c5df11 100644
  	 * Always return at least 1 from get_anon_bdev.
 diff --git a/fs/susfs.c b/fs/susfs.c
 new file mode 100644
-index 000000000000..46d3afc9358c
+index 000000000000..c7f3ee137c2b
 --- /dev/null
 +++ b/fs/susfs.c
-@@ -0,0 +1,2936 @@
+@@ -0,0 +1,3095 @@
 +#include <linux/version.h>
 +#include <linux/cred.h>
 +#include <linux/init.h>
@@ -2197,6 +2276,10 @@ index 000000000000..46d3afc9358c
 +#include <linux/rcupdate.h>
 +#include <linux/string.h>
 +#include <linux/hash.h>
++#include <linux/nsproxy.h>
++#include <linux/fs_struct.h>
++#include <linux/dcache.h>
++#include <linux/syscalls.h>
 +#include <linux/susfs.h>
 +#include "fuse/fuse_i.h"
 +#include "mount.h"
@@ -3083,10 +3166,9 @@ index 000000000000..46d3afc9358c
 +	spin_unlock(&susfs_spin_lock_try_umount);
 +}
 +
-+/* Best-effort detach, equivalent to `umount -l <path>` in the caller's
-+ * namespace.  The entry stays in the list either way so the mount is still
-+ * hidden if the detach fails (e.g. the mount lives in another namespace). */
-+static void susfs_detach_try_umount(const char *target_pathname) {
++/* Best-effort detach in the caller's mount namespace, equivalent to
++ * `umount -l <path>` run by the caller.  path_umount() consumes the path. */
++static void susfs_detach_try_umount_here(const char *target_pathname) {
 +	struct path p;
 +	int err;
 +
@@ -3099,8 +3181,73 @@ index 000000000000..46d3afc9358c
 +	SUSFS_LOGI("try_umount: '%s' detached, ret: %d\n", target_pathname, err);
 +}
 +
-+static int susfs_register_mount_hide(const char *target_pathname, int mode) {
++/* Resolve @target_pathname starting from init's root.  Path walking follows
++ * the mount tree the starting path belongs to, so this resolves inside init's
++ * mount namespace no matter which namespace the caller is in. */
++static int susfs_kern_path_from_init(const char *target_pathname, struct path *p) {
++	struct fs_struct *fs = init_task.fs;
++	struct path root;
++	int err;
++
++	if (!fs)
++		return -ENOENT;
++
++	spin_lock(&fs->lock);
++	root = fs->root;
++	path_get(&root);
++	spin_unlock(&fs->lock);
++
++	err = vfs_path_lookup(root.dentry, root.mnt, target_pathname,
++			      LOOKUP_MOUNTPOINT | LOOKUP_FOLLOW, p);
++	path_put(&root);
++	return err;
++}
++
++/* Detach from the namespace apps actually inherit first: the manager may run
++ * module scripts in a private mount namespace (Magisk isolates them), where an
++ * umount would only affect the script itself.  The caller's namespace is
++ * handled afterwards for mounts that only exist there. */
++static void susfs_detach_try_umount(const char *target_pathname) {
++	struct path p;
++	int err = -ENOENT;
++
++	if (init_task.nsproxy && init_task.nsproxy->mnt_ns &&
++	    (!current->nsproxy || current->nsproxy->mnt_ns != init_task.nsproxy->mnt_ns)) {
++		err = susfs_kern_path_from_init(target_pathname, &p);
++		if (!err) {
++			err = path_umount(&p, MNT_DETACH);
++			SUSFS_LOGI("try_umount: '%s' detached from init ns, ret: %d\n",
++				   target_pathname, err);
++		}
++	}
++	if (err)
++		susfs_detach_try_umount_here(target_pathname);
++}
++
++static bool susfs_is_auto_mount_path_ignored(const char *p) {
++	static const char * const ignored[] = {
++		"/proc", "/sys", "/dev", "/mnt", "/storage", "/acct",
++		"/config", "/bpf", "/d",
++	};
++	size_t len;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ignored); i++) {
++		len = strlen(ignored[i]);
++		if (!strncmp(p, ignored[i], len) && (p[len] == '/' || !p[len]))
++			return true;
++	}
++	return false;
++}
++
++/* Shared by add_sus_mount / add_try_umount / auto_add.  @known_dentry is an
++ * optional already-resolved mount root (auto_add already walked the mount
++ * namespace, and the path may not be resolvable from the caller's namespace
++ * at all); it is copied with dget(), not consumed. */
++static int susfs_register_mount_hide(const char *target_pathname, int mode,
++				     struct dentry *known_dentry, int known_mnt_id) {
 +	struct st_susfs_try_umount_list *entry, *new_entry;
++	struct dentry *dentry = NULL;
 +
 +	if (!target_pathname || !target_pathname[0])
 +		return -EINVAL;
@@ -3109,6 +3256,10 @@ index 000000000000..46d3afc9358c
 +	entry = susfs_find_try_umount_locked(target_pathname);
 +	if (entry) {
 +		entry->mode = mode;
++		if (known_dentry && !entry->dentry) {
++			entry->dentry = dget(known_dentry);
++			entry->mnt_id = known_mnt_id;
++		}
 +		spin_unlock(&susfs_spin_lock_try_umount);
 +		susfs_resolve_try_umount(entry);
 +		if (mode == TRY_UMOUNT_DETACH)
@@ -3130,23 +3281,36 @@ index 000000000000..46d3afc9358c
 +	INIT_LIST_HEAD(&new_entry->list);
 +	strscpy(new_entry->target_pathname, target_pathname, SUSFS_MAX_LEN_PATHNAME);
 +	new_entry->mode = mode;
++	if (known_dentry) {
++		dentry = dget(known_dentry);
++		new_entry->mnt_id = known_mnt_id;
++	}
 +
 +	spin_lock(&susfs_spin_lock_try_umount);
 +	entry = susfs_find_try_umount_locked(target_pathname);
 +	if (entry) {
 +		entry->mode = mode;
++		if (dentry && !entry->dentry) {
++			entry->dentry = dentry;
++			entry->mnt_id = known_mnt_id;
++			dentry = NULL;
++		}
 +		spin_unlock(&susfs_spin_lock_try_umount);
 +		kfree(new_entry);
++		if (dentry)
++			dput(dentry);
 +		susfs_resolve_try_umount(entry);
 +		if (mode == TRY_UMOUNT_DETACH)
 +			susfs_detach_try_umount(entry->target_pathname);
 +		return 0;
 +	}
++	new_entry->dentry = dentry;
 +	list_add_tail(&new_entry->list, &LH_TRY_UMOUNT_PATH);
 +	susfs_try_umount_count++;
 +	spin_unlock(&susfs_spin_lock_try_umount);
 +
-+	susfs_resolve_try_umount(new_entry);
++	if (!new_entry->dentry)
++		susfs_resolve_try_umount(new_entry);
 +	if (mode == TRY_UMOUNT_DETACH)
 +		susfs_detach_try_umount(new_entry->target_pathname);
 +	SUSFS_LOGI("'%s' added, mode: %d\n", new_entry->target_pathname, mode);
@@ -3162,7 +3326,7 @@ index 000000000000..46d3afc9358c
 +	}
 +
 +	info.target_pathname[SUSFS_MAX_LEN_PATHNAME-1] = '\0';
-+	info.err = susfs_register_mount_hide(info.target_pathname, TRY_UMOUNT_DEFAULT);
++	info.err = susfs_register_mount_hide(info.target_pathname, TRY_UMOUNT_DEFAULT, NULL, 0);
 +out_copy_to_user:
 +	if (copy_to_user(&((struct st_susfs_sus_mount __user*)*user_info)->err, &info.err, sizeof(info.err))) {
 +		info.err = -EFAULT;
@@ -3184,7 +3348,7 @@ index 000000000000..46d3afc9358c
 +		info.err = -EINVAL;
 +		goto out_copy_to_user;
 +	}
-+	info.err = susfs_register_mount_hide(info.target_pathname, info.mnt_mode);
++	info.err = susfs_register_mount_hide(info.target_pathname, info.mnt_mode, NULL, 0);
 +out_copy_to_user:
 +	if (copy_to_user(&((struct st_susfs_try_umount __user*)*user_info)->err, &info.err, sizeof(info.err))) {
 +		info.err = -EFAULT;
@@ -3192,12 +3356,57 @@ index 000000000000..46d3afc9358c
 +	SUSFS_LOGI("CMD_SUSFS_ADD_TRY_UMOUNT -> ret: %d\n", info.err);
 +}
 +
++extern int susfs_collect_bind_mounts(struct mnt_namespace *ns, struct path *paths, int max);
++
++/* The standalone patch has no in-kernel manager that could tag the bind mounts
++ * it creates, so they are recognised by shape: a mount whose root is a subtree
++ * of its superblock (mnt_root != sb->s_root).  Both the caller's namespace (the
++ * mounts the running script just created) and init's (what zygote clones) are
++ * scanned; registration dedupes by path.  Registered as hide-only, exactly
++ * like upstream's auto_add: nothing is detached here. */
 +void susfs_auto_add_try_umount_for_bind_mount(void __user **user_info) {
-+	/* There is no in-kernel manager tagging the bind mounts it creates, so
-+	 * nothing can be auto-detected; the root manager's mount scripts own
-+	 * that job.  Acknowledge the command so scripts keep running. */
++	struct mnt_namespace *cur_ns = current->nsproxy ? current->nsproxy->mnt_ns : NULL;
++	struct mnt_namespace *init_ns = init_task.nsproxy ? init_task.nsproxy->mnt_ns : NULL;
++	struct path *paths;
++	char *buf;
++	int i, n = 0, added = 0;
++
 +	(void)user_info;
-+	SUSFS_LOGI("CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT is a no-op without an in-kernel root manager\n");
++
++	paths = kcalloc(SUSFS_TRY_UMOUNT_MAX, sizeof(*paths), GFP_KERNEL);
++	if (!paths)
++		return;
++	buf = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (!buf) {
++		kfree(paths);
++		return;
++	}
++
++	if (cur_ns)
++		n = susfs_collect_bind_mounts(cur_ns, paths, SUSFS_TRY_UMOUNT_MAX);
++	if (init_ns && init_ns != cur_ns && n < SUSFS_TRY_UMOUNT_MAX)
++		n += susfs_collect_bind_mounts(init_ns, paths + n, SUSFS_TRY_UMOUNT_MAX - n);
++
++	for (i = 0; i < n; i++) {
++		struct mount *mnt = real_mount(paths[i].mnt);
++		char *p;
++
++		if (!is_mounted(paths[i].mnt))
++			continue;
++		p = d_path(&paths[i], buf, PATH_MAX);
++		if (IS_ERR(p) || !p[0] || p[0] != '/')
++			continue;
++		if (susfs_is_auto_mount_path_ignored(p))
++			continue;
++		if (!susfs_register_mount_hide(p, TRY_UMOUNT_DEFAULT, paths[i].dentry, mnt->mnt_id))
++			added++;
++	}
++	SUSFS_LOGI("auto_add: scanned %d bind mounts, registered %d\n", n, added);
++
++	kfree(buf);
++	for (i = 0; i < n; i++)
++		path_put(&paths[i]);
++	kfree(paths);
 +}
 +
 +void susfs_set_umount_for_zygote_iso_service(void __user **user_info) {
@@ -3208,7 +3417,7 @@ index 000000000000..46d3afc9358c
 +		goto out_copy_to_user;
 +	}
 +
-+	susfs_is_umount_for_zygote_iso_service_enabled = info.enabled;
++	WRITE_ONCE(susfs_is_umount_for_zygote_iso_service_enabled, info.enabled);
 +	info.err = 0;
 +	SUSFS_LOGI("susfs_is_umount_for_zygote_iso_service_enabled: %d\n", info.enabled);
 +out_copy_to_user:
@@ -3216,6 +3425,43 @@ index 000000000000..46d3afc9358c
 +		info.err = -EFAULT;
 +	}
 +	SUSFS_LOGI("CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE -> ret: %d\n", info.err);
++}
++
++/* Detach every registered mount in the caller's namespace, children first.
++ * Entries are never freed, so the iteration stays valid while the lock is
++ * dropped around path_umount(). */
++static void susfs_detach_all_try_umount_here(void) {
++	struct st_susfs_try_umount_list *entry;
++
++	spin_lock(&susfs_spin_lock_try_umount);
++	list_for_each_entry_reverse(entry, &LH_TRY_UMOUNT_PATH, list) {
++		spin_unlock(&susfs_spin_lock_try_umount);
++		susfs_detach_try_umount_here(entry->target_pathname);
++		spin_lock(&susfs_spin_lock_try_umount);
++	}
++	spin_unlock(&susfs_spin_lock_try_umount);
++}
++
++/* Called from __sys_setresuid() before commit_creds() when the target uid is an
++ * isolated one (90000-99999 within the user) and the feature is enabled.  Like
++ * upstream's setresuid hook, this runs in the zygote child: give it a private
++ * mount namespace first so the detach can never remove the mounts from zygote
++ * or init, then drop the registered mounts from the child's own view. */
++void susfs_umount_for_zygote_iso_service(uid_t new_uid) {
++	uid_t appid = new_uid % 100000;
++
++	if (!READ_ONCE(susfs_is_umount_for_zygote_iso_service_enabled))
++		return;
++	if (!current->mm || (current->flags & PF_KTHREAD))
++		return;
++	if (appid < 90000 || appid > 99999)
++		return;
++	if (ksys_unshare(CLONE_NEWNS)) {
++		SUSFS_LOGE("isolated service: failed to unshare the mount namespace\n");
++		return;
++	}
++	susfs_detach_all_try_umount_here();
++	SUSFS_LOGI("isolated service uid %u: detached registered mounts\n", new_uid);
 +}
 +
 +/* Called from the /proc/[self|pid]/[mounts|mountinfo|mountstats] show
@@ -4694,60 +4940,52 @@ index 000000000000..46d3afc9358c
 +
 +	buf_ptr = info->enabled_features;
 +
++/* The feature list is a wire protocol shared with ksu_susfs and the module
++ * scripts: they match the historical CONFIG_KSU_SUSFS_* spellings, so report
++ * those here even though the Kconfig symbols are CONFIG_APSUSFS_*. */
++#define SUSFS_REPORT_FEATURE(name) do { \
++	info->err = copy_config_to_buf("CONFIG_KSU_SUSFS_" name "\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE); \
++	if (info->err) goto out_copy_to_user; \
++	buf_ptr = info->enabled_features + copied_size; \
++} while (0)
++
 +#ifdef CONFIG_APSUSFS_SUS_PATH
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SUS_PATH\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SUS_PATH");
 +#endif
 +#ifdef CONFIG_APSUSFS_SUS_MOUNT
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SUS_MOUNT\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SUS_MOUNT");
++	/* A single Kconfig symbol backs these three upstream features. */
++	SUSFS_REPORT_FEATURE("HIDE_SUS_MNTS_FOR_NON_SU_PROCS");
++	SUSFS_REPORT_FEATURE("TRY_UMOUNT");
++	SUSFS_REPORT_FEATURE("AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT");
 +#endif // #ifdef CONFIG_APSUSFS_SUS_MOUNT
 +	/* avc log spoofing is always compiled in (no Kconfig switch) */
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_ENABLE_AVC_LOG_SPOOFING\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("ENABLE_AVC_LOG_SPOOFING");
 +#ifdef CONFIG_APSUSFS_SUS_KSTAT
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SUS_KSTAT\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SUS_KSTAT");
 +#endif
 +#ifdef CONFIG_APSUSFS_SPOOF_UNAME
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SPOOF_UNAME\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SPOOF_UNAME");
 +#endif
 +#ifdef CONFIG_APSUSFS_ENABLE_LOG
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_ENABLE_LOG\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("ENABLE_LOG");
 +#endif
 +#ifdef CONFIG_APSUSFS_HIDE_SUSFS_SYMBOLS
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_HIDE_SUSFS_SYMBOLS\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("HIDE_SUSFS_SYMBOLS");
 +#endif
 +#ifdef CONFIG_APSUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SPOOF_CMDLINE_OR_BOOTCONFIG");
 +#endif
 +#ifdef CONFIG_APSUSFS_OPEN_REDIRECT
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_OPEN_REDIRECT\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("OPEN_REDIRECT");
 +#endif
 +#ifdef CONFIG_APSUSFS_SUS_MAP
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_SUS_MAP\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("SUS_MAP");
 +#endif
 +#ifdef CONFIG_APSUSFS_PRIORITY_UID_FILTER
-+	info->err = copy_config_to_buf("CONFIG_APSUSFS_PRIORITY_UID_FILTER\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
-+	if (info->err) goto out_copy_to_user;
-+	buf_ptr = info->enabled_features + copied_size;
++	SUSFS_REPORT_FEATURE("PRIORITY_UID_FILTER");
 +#endif // #ifdef CONFIG_APSUSFS_PRIORITY_UID_FILTER
++#undef SUSFS_REPORT_FEATURE
 +
 +	info->err = 0;
 +out_copy_to_user:
@@ -5105,10 +5343,10 @@ index 000000000000..46d3afc9358c
 +//void __init susfs_exit(void)
 diff --git a/include/linux/susfs.h b/include/linux/susfs.h
 new file mode 100644
-index 000000000000..734fe99e902b
+index 000000000000..2852cede8761
 --- /dev/null
 +++ b/include/linux/susfs.h
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,297 @@
 +#ifndef APSUSFS_H
 +#define APSUSFS_H
 +
@@ -5177,8 +5415,9 @@ index 000000000000..734fe99e902b
 +};
 +
 +/* add_try_umount (0x55580): same list, mode selects "hide only" or "also
-+ * detach the mount from the caller's mount namespace".  Layout is identical
-+ * to the historical stock susfs ABI so older ksu_susfs binaries keep working. */
++ * detach the mount" (init's mount namespace first, then the caller's).  Layout
++ * is identical to the historical stock susfs ABI so older ksu_susfs binaries
++ * keep working. */
 +struct st_susfs_try_umount {
 +	char                                    target_pathname[SUSFS_MAX_LEN_PATHNAME];
 +	int                                     mnt_mode;
@@ -5342,6 +5581,7 @@ index 000000000000..734fe99e902b
 +void susfs_add_try_umount(void __user **user_info);
 +void susfs_auto_add_try_umount_for_bind_mount(void __user **user_info);
 +void susfs_set_umount_for_zygote_iso_service(void __user **user_info);
++void susfs_umount_for_zygote_iso_service(uid_t new_uid);
 +bool susfs_should_hide_mount(struct vfsmount *vfsmnt);
 +#endif // #ifdef CONFIG_APSUSFS_SUS_MOUNT
 +
@@ -5406,10 +5646,10 @@ index 000000000000..734fe99e902b
 +#endif
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 new file mode 100644
-index 000000000000..169461f6d5ec
+index 000000000000..e694d1d3f010
 --- /dev/null
 +++ b/include/linux/susfs_def.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,179 @@
 +#ifndef APSUSFS_DEF_H
 +#define APSUSFS_DEF_H
 +
@@ -5438,6 +5678,10 @@ index 000000000000..169461f6d5ec
 +#define CMD_SUSFS_UPDATE_SUS_KSTAT 0x55571
 +#define CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY 0x55572
 +#define CMD_SUSFS_ADD_TRY_UMOUNT 0x55580 /* deprecated */
++/* KPM-only extension, also implemented by this standalone patch: register the
++ * bind mounts visible in the caller's / init's mount namespace so they can be
++ * hidden (and detached at app spawn) without per-path add_try_umount calls. */
++#define CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT 0x55563
 +#define CMD_SUSFS_SET_UNAME 0x55590
 +#define CMD_SUSFS_ENABLE_LOG 0x555a0
 +#define CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG 0x555b0
@@ -5622,21 +5866,24 @@ index 344ceaf5ed13..457fa2af71bc 100644
  	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
  		return -EPERM;
 diff --git a/kernel/sys.c b/kernel/sys.c
-index 74bed736f6a8..44ea00ad750e 100644
+index 74bed736f6a8..fd3939497f18 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
-@@ -46,6 +46,10 @@
+@@ -46,6 +46,13 @@
  #include <linux/ctype.h>
  #include <linux/syscall_user_dispatch.h>
  
 +#ifdef CONFIG_APSUSFS
 +#include <linux/susfs_def.h>
++#ifdef CONFIG_APSUSFS_SUS_MOUNT
++extern void susfs_umount_for_zygote_iso_service(uid_t new_uid);
++#endif
 +#endif
 +
  #include <linux/compat.h>
  #include <linux/syscalls.h>
  #include <linux/kprobes.h>
-@@ -217,6 +221,10 @@ static int set_one_prio(struct task_struct *p, int niceval, int error)
+@@ -217,6 +224,10 @@ static int set_one_prio(struct task_struct *p, int niceval, int error)
  	return error;
  }
  
@@ -5647,7 +5894,7 @@ index 74bed736f6a8..44ea00ad750e 100644
  SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
  {
  	struct task_struct *g, *p;
-@@ -263,6 +271,10 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
+@@ -263,6 +274,10 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
  		if (!who)
  			uid = cred->uid;
  		else if (!uid_eq(uid, cred->uid)) {
@@ -5658,7 +5905,7 @@ index 74bed736f6a8..44ea00ad750e 100644
  			user = find_user(uid);
  			if (!user)
  				goto out_unlock;	/* No processes for this user */
-@@ -331,6 +343,10 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
+@@ -331,6 +346,10 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
  		if (!who)
  			uid = cred->uid;
  		else if (!uid_eq(uid, cred->uid)) {
@@ -5669,7 +5916,7 @@ index 74bed736f6a8..44ea00ad750e 100644
  			user = find_user(uid);
  			if (!user)
  				goto out_unlock;	/* No processes for this user */
-@@ -661,7 +677,6 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
+@@ -661,7 +680,6 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
  	return __sys_setuid(uid);
  }
  
@@ -5677,11 +5924,18 @@ index 74bed736f6a8..44ea00ad750e 100644
  /*
   * This function implements a generic ability to update ruid, euid,
   * and suid.  This allows you to implement the 4.4 compatible seteuid().
-@@ -734,7 +749,17 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
+@@ -734,7 +752,24 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
  		goto error;
  
  	flag_nproc_exceeded(new);
 -	return commit_creds(new);
++#ifdef CONFIG_APSUSFS_SUS_MOUNT
++	/* Zygote spawning an isolated service (uid 90000-99999): the helper runs
++	 * in the child and is a no-op unless the feature was enabled.  It must
++	 * run before commit_creds() because dropping from root to an app uid
++	 * removes CAP_SYS_ADMIN, which unshare(CLONE_NEWNS) requires. */
++	susfs_umount_for_zygote_iso_service(new->uid.val);
++#endif
 +	retval = commit_creds(new);
 +#ifdef CONFIG_APSUSFS
 +	/* Standalone equivalent of the marking KSU performs when zygote spawns
@@ -5696,7 +5950,7 @@ index 74bed736f6a8..44ea00ad750e 100644
  
  error:
  	abort_creds(new);
-@@ -1305,12 +1330,21 @@ static int override_release(char __user *release, size_t len)
+@@ -1305,12 +1340,21 @@ static int override_release(char __user *release, size_t len)
  	return ret;
  }
  

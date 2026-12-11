@@ -1,9 +1,7 @@
 #!/bin/sh
 MODDIR=/data/adb/modules/susfs4ksu
-SUSFS_BIN=/data/adb/ap/bin/ksu_susfs
 . ${MODDIR}/utils.sh
-PERSISTENT_DIR=/data/adb/ap/susfs4ksu
-tmpfolder=/data/adb/ap/susfs4ksu
+tmpfolder=$PERSISTENT_DIR
 mkdir -p $tmpfolder/logs
 mkdir -p $tmpfolder
 logfile="$tmpfolder/logs/susfs.log"
@@ -31,7 +29,7 @@ if grep -qE "susfs:|susfs_kpm:" "$dmesg_cache" 2>/dev/null; then
 	kpm_in_dmesg=1
 fi
 
-# ---- KPM store self-heal -------------------------------------------------
+# ---- KPM store self-heal (APatch only) -----------------------------------
 # APatch/KernelPatch loads every /data/adb/ap/kpm/<id>/<id>.kpm at the
 # post-fs-data user event (kernel/patch/android/userd.c:
 # load_ap_kpm_modules()), unless a sibling <id>/disable marker exists.
@@ -40,10 +38,14 @@ fi
 #   "AP KPM loading done: loaded=0 skipped=0 total=0"
 # and nothing answers on the command channel.  Byte-compare and re-deploy on
 # every boot so the store always matches this module before the loader runs.
+# Other managers run the standalone kernel patch only; there is no KPM store.
 KPM_ID=susfs_kpm
 KPM_STORE_DIR=/data/adb/ap/kpm/${KPM_ID}
 KPM_STORE="${KPM_STORE_DIR}/${KPM_ID}.kpm"
 KPM_SRC="${MODDIR}/${KPM_ID}.kpm"
+kpm_store_state=not-apatch
+
+if [ "$SUSFS_MANAGER" = "apatch" ]; then
 
 # ---- bootloop guard ------------------------------------------------------
 # A KPM that panics the kernel while initialising never lets boot-completed.sh
@@ -92,6 +94,9 @@ if [ -f "$KPM_STORE" ]; then
 	chown 0:0 "$KPM_STORE" 2>/dev/null
 fi
 echo "susfs4ksu/post-fs-data: kpm_store=$kpm_store_state src=$KPM_SRC store=$KPM_STORE" >> "$logfile" 2>/dev/null
+
+fi # SUSFS_MANAGER = apatch
+
 # ---- KPM identity -------------------------------------------------------
 # Order of truth:
 #   1. the kcmp command channel (`ksu_susfs show ...`) — it is the ONLY
@@ -109,7 +114,7 @@ echo "susfs4ksu/post-fs-data: kpm_store=$kpm_store_state src=$KPM_SRC store=$KPM
 #
 # Version expected by this module release (single source: module.prop).
 KPM_EXPECTED_VERSION=$(sed -n 's/^kpmVersion=//p' ${MODDIR}/module.prop 2>/dev/null | head -1)
-[ -z "$KPM_EXPECTED_VERSION" ] && KPM_EXPECTED_VERSION=2.4.0
+[ -z "$KPM_EXPECTED_VERSION" ] && KPM_EXPECTED_VERSION=2.4.1
 
 susfs_features=""
 version=""
@@ -223,7 +228,7 @@ fi
 
 if [ $live -eq 1 ]; then
 	touch $tmpfolder/logs/susfs_active
-	[ -z "$susfs_variant" ] && susfs_variant="GKI-APATCH"
+	[ -z "$susfs_variant" ] && susfs_variant="GKI-APSUSFS"
 	{
 		echo "=== susfs4ksu/post-fs-data ==="
 		echo "timestamp: $(date)"
@@ -248,15 +253,21 @@ else
 		echo "kpm_store: $kpm_store_state"
 		echo "uid: $(id -u)"
 		echo "dmesg_cache: $(wc -l < "$dmesg_cache" 2>/dev/null | tr -d ' ') susfs line(s)"
-		echo "hint: 1) check the KPM is loaded (APatch app -> KPM tab)"
-		echo "hint: 2) for a store copy, /data/adb/ap/kpm/susfs_kpm/susfs_kpm.kpm must exist"
+		echo "manager: $SUSFS_MANAGER"
+		if [ "$SUSFS_MANAGER" = "apatch" ]; then
+			echo "hint: 1) check the KPM is loaded (APatch app -> KPM tab)"
+			echo "hint: 2) for a store copy, /data/adb/ap/kpm/susfs_kpm/susfs_kpm.kpm must exist"
+		else
+			echo "hint: 1) this manager has no KPM: boot a kernel built with"
+			echo "         standalone/susfs_standalone_gki-6.6.patch"
+		fi
 		echo "hint: 3) see $tmpfolder/logs/susfs.log for the script log"
 	} > "$diag_file" 2>&1
 fi
 
 # for people that is on legacy with broken dmesg or disabled logging
 # second, heres your override
-# touch /data/adb/ap/susfs4ksu/susfs_force_override
+# touch $PERSISTENT_DIR/susfs_force_override
 [ -f $PERSISTENT_DIR/susfs_force_override ] && touch $tmpfolder/logs/susfs_active
 
 force_hide_lsposed=0
@@ -275,9 +286,9 @@ try_umount_zygote=0
 
 echo "susfs4ksu/post-fs-data: [logging_initialized]" > $logfile1
 
-[ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && [ -f /data/adb/ap/susfs4ksu/using_old_sus_path_layout ] && {
+[ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && [ -f $PERSISTENT_DIR/using_old_sus_path_layout ] && {
 	echo "susfs4ksu/post-fs-data: Detected old sus path layout, removing the cache file for rechecking old and new sus_path layout" >> $logfile1
-	rm -f /data/adb/ap/susfs4ksu/using_old_sus_path_layout
+	rm -f $PERSISTENT_DIR/using_old_sus_path_layout
 }
 
 # Hide sus mounts for all processes
@@ -312,10 +323,11 @@ enable_sus_su_mode_1(){
 	sed -i "s/^sus_su_active=.*/sus_su_active=1/" ${PERSISTENT_DIR}/config.sh
 	mkdir -p ${MODDIR}/system/bin 2>/dev/null
 	# Copy the new generated sus_su_drv_path and 'sus_su' to /system/bin/ and rename 'sus_su' to 'su' #
-	# On APatch the binaries live in /data/adb/ap/bin/; fall back to the KSU
-	# path for compatibility with kernels that have both installed.
+	# sus_su is a legacy feature of the userspace tool; look in every
+	# manager's bin dir (and the module's own copy) for the pair.
 	SUS_SU_DIR=/data/adb/ap/bin
 	[ -f ${SUS_SU_DIR}/sus_su ] || SUS_SU_DIR=/data/adb/ksu/bin
+	[ -f ${SUS_SU_DIR}/sus_su ] || SUS_SU_DIR=${MODDIR}/bin
 	cp -f ${SUS_SU_DIR}/sus_su ${MODDIR}/system/bin/su
 	cp -f ${SUS_SU_DIR}/sus_su_drv_path ${MODDIR}/system/bin/sus_su_drv_path
 	echo 1 > ${MODDIR}/sus_su_mode
@@ -371,6 +383,7 @@ if echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_SUS_MOUNT"; then
             /data/adb/modules \
             /data/adb/ap \
             /data/adb/ksu \
+            /data/adb/magisk \
             /debug_ramdisk \
             /sbin
         do
@@ -413,6 +426,7 @@ if echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
                 /data/adb/modules \
                 /data/adb/ap \
                 /data/adb/ksu \
+                /data/adb/magisk \
                 /debug_ramdisk \
                 /sbin
             do

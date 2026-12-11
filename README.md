@@ -8,6 +8,17 @@
 This module installs a userspace helper tool called **ksu_susfs** and **sus_su** into /data/adb/ksu and provides a script to communicate with SUSFS kernel.
 This module provides root hiding for KernelSU on the kernel level.
 
+## Universal manager support
+
+The module now targets the standalone APsusfs kernel patch
+(`standalone/susfs_standalone_gki-6.6.patch`, GKI android15-6.6) and runs under
+**Magisk, KernelSU, APatch or a bare root shell** ("none"). Manager detection
+lives in `utils.sh`; the CLI is installed into the module's own `bin/` plus the
+manager's bin dir when it has one, and all persistent state uses the neutral
+`/data/adb/susfs4ksu` (the old `/data/adb/ap/susfs4ksu` is migrated on install).
+Only the KPM deployment (`/data/adb/ap/kpm/susfs_kpm`) is APatch-specific;
+every other manager gets the filesystem side from the kernel patch alone.
+
 ## APatch + KPM fork (this branch)
 
 This branch retargets the module at **stock APatch** with a self-written

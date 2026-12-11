@@ -1,13 +1,16 @@
 #!/bin/sh
-# susfs4ap-module customize.sh — APatch + KPM edition.
+# susfs4ksu module customize.sh — universal edition (Magisk / KernelSU / APatch).
 #
 # This installer ships TWO artifacts:
-#   tools/ksu_susfs_arm64 — userspace CLI that talks to the KPM through the
-#   kcmp command channel (primary) or sc_kpm_control() (APatch supercall,
-#   fallback).  Installed to /data/adb/ap/bin/ as ksu_susfs_real + wrapper.
-#   susfs_kpm.kpm — the KernelPatch Module, deployed to
+#   tools/ksu_susfs_arm64 — userspace CLI for the standalone APsusfs kernel
+#   patch (reboot() control channel) and, on APatch, the susfs_kpm companion
+#   through the kcmp command channel / sc_kpm_control().  Installed into
+#   ${MODPATH}/bin always, plus the manager's own bin dir when it has one.
+#   susfs_kpm.kpm — the KernelPatch Module.  APatch only: deployed to
 #   /data/adb/ap/kpm/susfs_kpm/susfs_kpm.kpm so APatch loads it at the
 #   post-fs-data user event on the next boot (no boot-image surgery needed).
+#   Magisk and KernelSU skips this step; the kernel patch alone provides the
+#   filesystem side there.
 #
 # A KPM embedded in the boot image still takes precedence: it is loaded at
 # kernel init, long before the store is scanned.  post-fs-data.sh and
@@ -15,20 +18,21 @@
 # module.prop:kpmVersion, which is the signature of that shadowing.
 PATH=/data/adb/ap/bin:/data/adb/ksu/bin:/data/data/com.termux/files/usr/bin:$PATH
 AP_BIN=/data/adb/ap/bin/apd
-DEST_BIN_DIR=/data/adb/ap/bin
+PERSISTENT_DIR=/data/adb/susfs4ksu
 
-if [ -z "$APATCH" ] ; then
-	abort '[!] SUSFS-KPM is for APatch only.'
+# Root manager this install runs under: apatch | ksu | magisk | none.
+# The module is manager-neutral; only the KPM deployment and the CLI's
+# fallback supercall are APatch-specific.
+if [ "$APATCH" = "true" ] || [ -x "${AP_BIN}" ]; then
+    SUSFS_MANAGER=apatch
+elif [ "$KSU" = "true" ] || [ -n "$KSU_VER" ] || [ -d /data/adb/ksu ]; then
+    SUSFS_MANAGER=ksu
+elif [ -n "$MAGISK_VER" ] || [ -d /data/adb/magisk ]; then
+    SUSFS_MANAGER=magisk
+else
+    SUSFS_MANAGER=none
 fi
-
-if [ ! -x "${AP_BIN}" ]; then
-    ui_print "[!] '${AP_BIN}' not found, installation aborted."
-    rm -rf ${MODPATH}
-    exit 1
-fi
-
-# Ensure the APatch bin dir exists (it should, since apd lives there)
-mkdir -p ${DEST_BIN_DIR}
+ui_print "[-] Root manager: ${SUSFS_MANAGER}"
 
 unzip -qq ${ZIPFILE} -d ${TMPDIR}/susfs
 
@@ -70,45 +74,58 @@ susfs4ksu_config_check() {
 }
 
 # ---- Install userspace binary (with su-fallback wrapper) ----
-# The real binary (ksu_susfs_real) auto-detects the superkey via multiple
-# strategies (see kpm_call.h:get_supercall_key()):
+# The real binary (ksu_susfs_real) auto-detects the APatch superkey via
+# multiple strategies (see kpm_call.h:get_supercall_key()):
 #   1. kptools -l on the active boot partition
 #   2. Raw scan of boot partition for "KP1158" magic + superkey at offset 0xE8
 #   3. apd cmdline (-s <key> during boot stages only)
 #   4. Fallback to "su" (works only when no superkey was preset)
-# This is necessary because SUPERCALL_KPM_CONTROL requires is_authed, which
-# is granted only by a correct superkey or by being the trusted-manager UID
-# (APK signature match).  ksu_susfs runs in a root shell (uid 0), NOT as the
-# trusted manager, so it must supply the real superkey.
-#
-# The wrapper retries via `su -c` when the real binary returns EPERM (255),
-# which can happen if boot partition is unreadable or kptools is missing.
+# This is only needed for the KPM control channel; on Magisk/KernelSU the CLI
+# talks to the kernel patch through the reboot() syscall and never needs a
+# superkey.  The wrapper retries via `su -c` when the binary returns EPERM.
 ui_print "[-] Installing ksu_susfs userspace tool"
 chmod +x "${TMPDIR}/susfs/tools/ksu_susfs_arm64"
-cp ${TMPDIR}/susfs/tools/ksu_susfs_arm64 ${DEST_BIN_DIR}/ksu_susfs_real
-chmod 755 ${DEST_BIN_DIR}/ksu_susfs_real
-# Keep a pristine copy inside the module so action.sh can repair an install
-# whose binaries were clobbered (upstream's action.sh used to overwrite
-# ksu_susfs with the KSU universal binary — see action.sh).
-mkdir -p ${MODPATH}/bin
-cp -f ${TMPDIR}/susfs/tools/ksu_susfs_arm64 ${MODPATH}/bin/ksu_susfs_arm64
-chmod 755 ${MODPATH}/bin/ksu_susfs_arm64
-cat > ${DEST_BIN_DIR}/ksu_susfs <<'WRAPPER'
+
+install_cli() {
+	_dir=$1
+	mkdir -p "$_dir"
+	cp -f ${TMPDIR}/susfs/tools/ksu_susfs_arm64 "$_dir/ksu_susfs_real"
+	chmod 755 "$_dir/ksu_susfs_real"
+	cat > "$_dir/ksu_susfs" <<'WRAPPER'
 #!/system/bin/sh
-# ksu_susfs wrapper — retries via APatch su when supercall is rejected.
-# ksu_susfs_real auto-detects the superkey from the boot partition (kptools
-# or raw KP1158 scan) or apd cmdline; the su -c retry is a last resort.
-REAL=/data/adb/ap/bin/ksu_susfs_real
+# ksu_susfs wrapper — retries via su when the kernel rejects the call.
+# ksu_susfs_real talks to the standalone APsusfs kernel patch over the
+# reboot() channel and, on APatch, to the susfs_kpm companion; the su -c
+# retry covers the case where the APatch superkey could not be extracted.
+REAL=${0%/*}/ksu_susfs_real
+[ -x "$REAL" ] || REAL=/data/adb/modules/susfs4ksu/bin/ksu_susfs_real
+[ -x "$REAL" ] || REAL=/data/adb/ap/bin/ksu_susfs_real
 [ -x "$REAL" ] || exit 127
 "$REAL" "$@"
 rc=$?
-# 255 = -1 = EPERM: supercall rejected (key extraction failed).
+# 255 = -1 = EPERM: supercall/reboot channel rejected.
 if [ $rc -eq 255 ] && command -v su >/dev/null 2>&1; then
 	exec su -c "exec '$REAL' $(printf "'%s' " "$@")" 2>/dev/null
 fi
 exit $rc
 WRAPPER
-chmod 755 ${DEST_BIN_DIR}/ksu_susfs
+	chmod 755 "$_dir/ksu_susfs"
+}
+
+# The module keeps its own copy so action.sh can repair a clobbered install
+# and so Magisk (which has no shared bin dir) always has a working CLI.
+install_cli ${MODPATH}/bin
+# Pristine copy used by action.sh / susfs-bin-update.sh for repair.
+cp -f ${TMPDIR}/susfs/tools/ksu_susfs_arm64 ${MODPATH}/bin/ksu_susfs_arm64
+chmod 755 ${MODPATH}/bin/ksu_susfs_arm64
+case "$SUSFS_MANAGER" in
+apatch) install_cli /data/adb/ap/bin ;;
+ksu)    install_cli /data/adb/ksu/bin ;;
+esac
+if [ "$SUSFS_MANAGER" = "none" ]; then
+	ui_print "[!] No supported root manager detected; the CLI is only"
+	ui_print "    available at ${MODPATH}/bin/ksu_susfs"
+fi
 
 # ---- Install the KPM into APatch's persistent KPM store ----
 # APatch loads KPMs from /data/adb/ap/kpm/<id>/<id>.kpm at the
@@ -143,7 +160,10 @@ KPM_SRC=""
 for cand in "${MODPATH}/${KPM_ID}.kpm" "${TMPDIR}/susfs/${KPM_ID}.kpm"; do
 	[ -f "$cand" ] && KPM_SRC="$cand" && break
 done
-if [ -n "$KPM_SRC" ]; then
+if [ "$SUSFS_MANAGER" != "apatch" ]; then
+	ui_print "[-] ${SUSFS_MANAGER}: KPM deployment skipped (the kernel patch"
+	ui_print "    provides the filesystem side; a KPM is only loadable on APatch)"
+elif [ -n "$KPM_SRC" ]; then
 	ui_print "[-] Installing KPM${KPM_VER:+ v${KPM_VER}} to ${KPM_DIR}/${KPM_ID}.kpm"
 	mkdir -p ${KPM_DIR}
 	cp -f "$KPM_SRC" "${KPM_DIR}/${KPM_ID}.kpm"
@@ -173,31 +193,36 @@ fi
 # set permissions
 chmod 644 ${MODPATH}/post-fs-data.sh ${MODPATH}/post-mount.sh ${MODPATH}/service.sh ${MODPATH}/boot-completed.sh ${MODPATH}/action.sh ${MODPATH}/uninstall.sh ${MODPATH}/susfs-bin-update.sh ${MODPATH}/susfs_reset.sh
 
-# The persistent config directory moved from /data/adb/susfs4ksu to
-# /data/adb/ap/susfs4ksu, so that all module state lives under APatch's own
-# tree (/data/adb/ap/...) next to the KPM store and binaries that already
-# write there (kpm_call.h's superkey cache, susfs_diag.txt, the logs dir).
-LEGACY_PERSISTENT_DIR=/data/adb/susfs4ksu
-PERSISTENT_DIR=/data/adb/ap/susfs4ksu
+# Persistent state lives in the manager-neutral /data/adb/susfs4ksu for every
+# manager (it was /data/adb/ap/susfs4ksu in the APatch-only revision, and the
+# stock susfs4ksu location before that); both older locations are migrated.
+LEGACY_PERSISTENT_DIRS="/data/adb/ap/susfs4ksu"
 SUSFS_RESET_PERFORMED=0
 
-# Check if config folder exists (either the current or the pre-migration one)
-if [ -d "$PERSISTENT_DIR" ] || [ -d "$LEGACY_PERSISTENT_DIR" ]; then
+# Check if a config folder exists (current or any pre-migration one)
+_config_found=0
+for _d in $PERSISTENT_DIR $LEGACY_PERSISTENT_DIRS; do
+	[ -d "$_d" ] && _config_found=1 && break
+done
+if [ "$_config_found" = "1" ]; then
 susfs4ksu_config_check
 fi
 
-ui_print "[-] Preparing susfs4ap persistent directory"
+ui_print "[-] Preparing susfs4ksu persistent directory"
 mkdir -p $PERSISTENT_DIR
-if [ "$SUSFS_RESET_PERFORMED" = "0" ] && [ -d "$LEGACY_PERSISTENT_DIR" ]; then
+if [ "$SUSFS_RESET_PERFORMED" = "0" ]; then
 	# Bring an existing install's settings across so that upgrading the module
 	# does not silently reset every toggle to the shipped default.  Files
 	# already present in the new location win: that directory is the one the
-	# KPM and the userspace binaries write to, so its copies are the live ones.
-	ui_print "[-] Migrating settings: $LEGACY_PERSISTENT_DIR -> $PERSISTENT_DIR"
-	for f in "$LEGACY_PERSISTENT_DIR"/*; do
-		[ -f "$f" ] || continue
-		b=$(basename "$f")
-		[ -e "$PERSISTENT_DIR/$b" ] || cp -f "$f" "$PERSISTENT_DIR/$b"
+	# CLI writes to, so its copies are the live ones.
+	for LEGACY_PERSISTENT_DIR in $LEGACY_PERSISTENT_DIRS; do
+		[ -d "$LEGACY_PERSISTENT_DIR" ] || continue
+		ui_print "[-] Migrating settings: $LEGACY_PERSISTENT_DIR -> $PERSISTENT_DIR"
+		for f in "$LEGACY_PERSISTENT_DIR"/*; do
+			[ -f "$f" ] || continue
+			b=$(basename "$f")
+			[ -e "$PERSISTENT_DIR/$b" ] || cp -f "$f" "$PERSISTENT_DIR/$b"
+		done
 	done
 fi
 files="sus_mount.txt try_umount.txt sus_path.txt sus_path_loop.txt sus_maps.txt sus_open_redirect.txt legit_mounts.txt sus_kstat_statically.json config.sh"
@@ -223,10 +248,10 @@ done
 vbmeta_size=$(( 5504 + (RANDOM % 14 + 1)*1024 ))  # 5504~16384
 
 # Data persistence
-if grep -q "^vbmeta_size=" /data/adb/ap/susfs4ksu/config.sh; then
-    sed -i "s/^vbmeta_size=.*/vbmeta_size=$vbmeta_size/" /data/adb/ap/susfs4ksu/config.sh
+if grep -q "^vbmeta_size=" $PERSISTENT_DIR/config.sh; then
+    sed -i "s/^vbmeta_size=.*/vbmeta_size=$vbmeta_size/" $PERSISTENT_DIR/config.sh
 else
-    echo "vbmeta_size=$vbmeta_size" >> /data/adb/ap/susfs4ksu/config.sh
+    echo "vbmeta_size=$vbmeta_size" >> $PERSISTENT_DIR/config.sh
 fi
 
 rm -rf ${MODPATH}/tools

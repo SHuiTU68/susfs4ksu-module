@@ -1,10 +1,7 @@
 #!/bin/sh
 MODDIR=/data/adb/modules/susfs4ksu
-SUSFS_BIN=/data/adb/ap/bin/ksu_susfs
-AP_BIN=/data/adb/ap/bin/apd
 . ${MODDIR}/utils.sh
-PERSISTENT_DIR=/data/adb/ap/susfs4ksu
-tmpfolder=/data/adb/ap/susfs4ksu
+tmpfolder=$PERSISTENT_DIR
 logfile="$tmpfolder/logs/susfs.log"
 logfile1="$tmpfolder/logs/susfs1.log"
 # Reaching boot-completed means the system booted; reset the anti-bootloop
@@ -46,7 +43,7 @@ CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT"
 fi
 # Fallback version if show version fails
 if [ -z "$version" ]; then
-	version="v2.2.0"
+	version="v2.4.1"
 fi
 # Parse version via shell parameter expansion (no fork to sed/cut).
 _ver=${version#v}
@@ -130,7 +127,8 @@ fi
 # routines
 
 # Enable ksud umount feature for susfs mounts (SUSFS v2.0.0+)
-if [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && [ $auto_try_umount = 1 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
+# KSUD is APatch's kernel-patch daemon; other managers use add_try_umount.
+if [ -n "$AP_BIN" ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && [ $auto_try_umount = 1 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 		${AP_BIN} feature set 1 1 && echo "[ksud umount enabled]: susfs4ksu/boot-completed" >> $logfile1
 fi
 
@@ -286,7 +284,7 @@ fi
 
 		if echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 			${SUSFS_BIN} add_try_umount "${LINE}" 1 && echo "[try_umount (SUSFS)]: susfs4ksu/boot-completed ${LINE}" >> $logfile1
-		elif [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
+		elif [ -n "$AP_BIN" ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 			${AP_BIN} kernel umount add "${LINE}" --flags 2 2>/dev/null && echo "[try_umount (KSUD)]: susfs4ksu/boot-completed ${LINE}" >> $logfile1
 		fi
 	done
@@ -302,9 +300,9 @@ fi
 }
 
 # Check and process try_umount paths (KSUD) (susfs v2.0.0+)
-# Only runs on susfs v2.0+ without native try_umount; stock apd has no
-# `kernel umount` subcommand, so suppress stderr on non-patched builds.
-if [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
+# Only runs on APatch, on susfs v2.0+ without native try_umount; stock apd has
+# no `kernel umount` subcommand, so suppress stderr on non-patched builds.
+if [ -n "$AP_BIN" ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 	if grep -v "#" "$PERSISTENT_DIR/try_umount.txt" > /dev/null; then
 		grep -v "#" "$PERSISTENT_DIR/try_umount.txt" | while read -r i; do
 			[ -z "$i" ] || { ${AP_BIN} kernel umount add "$i" --flags 2 2>/dev/null && echo "[try_umount (KSUD)]: susfs4ksu/boot-completed $i" >> "$logfile1"; }
@@ -350,7 +348,7 @@ fi
 	done
 }
 
-# echo "hide_gapps=1" >> /data/adb/ap/susfs4ksu/config.sh
+# echo "hide_gapps=1" >> $PERSISTENT_DIR/config.sh
 # Performance: use -iname with name patterns so find prunes non-matching
 # subtrees instead of stat-ing every file on the partition.
 [ $hide_gapps = 1 ] && {
@@ -392,7 +390,7 @@ _sync_androidboot() {
 	done
 }
 
-# echo "spoof_cmdline=1" >> /data/adb/ap/susfs4ksu/config.sh
+# echo "spoof_cmdline=1" >> $PERSISTENT_DIR/config.sh
 [ $spoof_cmdline = 1 ] && echo "susfs4ksu/boot-completed: [spoof_cmdline]" >> $logfile1
 # NOTE: this block deliberately runs even when spoof_cmdline=0.
 # service.sh always resets ro.boot.vbmeta.device_state/vendor.boot.*/etc. via
@@ -454,7 +452,7 @@ if echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFI
 	fi
 fi
 
-# echo "hide_revanced=1" >> /data/adb/ap/susfs4ksu/config.sh
+# echo "hide_revanced=1" >> $PERSISTENT_DIR/config.sh
 [ $hide_revanced = 1 ] && {
 	echo "susfs4ksu/boot-completed: [hide_revanced]" >> $logfile1
 	count=0 
@@ -472,7 +470,7 @@ fi
 		if echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 			${SUSFS_BIN} add_try_umount $path 1 && echo "[try_umount] susfs4ksu/boot-completed: $path [add_try_umount] $i" >> $logfile1
 		fi
-		if [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
+		if [ -n "$AP_BIN" ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && ! echo "$susfs_features" | grep -q "CONFIG_KSU_SUSFS_TRY_UMOUNT"; then
 			${AP_BIN} kernel umount add $path --flags 2 2>/dev/null && echo "[try_umount (KSUD)] susfs4ksu/boot-completed: $path [add_try_umount] $i" >> $logfile1
 		fi
 		done
@@ -481,8 +479,9 @@ fi
 } & # run in background
 
 # LSPosed
-# This is for SUSFS v2.0.0+ where ksud umount feature is used
-[ $force_hide_lsposed = 1 ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && {
+# This is for SUSFS v2.0.0+ where the APatch ksud umount feature is used;
+# other managers already get the paths from try_umount.txt instead.
+[ -n "$AP_BIN" ] && [ $force_hide_lsposed = 1 ] && [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] && {
 	echo "susfs4ksu/boot-completed: [force_hide_lsposed]" >> $logfile1
 	${AP_BIN} kernel umount add /system/apex/com.android.art/bin/dex2oat --flags 2
 	${AP_BIN} kernel umount add /system/apex/com.android.art/bin/dex2oat32 --flags 2
@@ -582,7 +581,7 @@ echo sus_map=$(grep -ci 'sus_map' $logfile1 ) >> ${tmpfolder}/susfs_stats1.txt
 echo sus_mount=$(grep -ci 'sus_mount' $logfile1 ) >> ${tmpfolder}/susfs_stats1.txt
 echo try_umount=$(grep -ci 'try_umount' $logfile1 ) >> ${tmpfolder}/susfs_stats1.txt
 
-# to add paths: echo "/system/addon.d" >> /data/adb/ap/susfs4ksu/sus_path.txt
+# to add paths: echo "/system/addon.d" >> $PERSISTENT_DIR/sus_path.txt
 {
 	echo "sus_path=0" >> ${tmpfolder}/susfs_stats.txt
 	# Emulate Vold app data
@@ -625,7 +624,7 @@ echo try_umount=$(grep -ci 'try_umount' $logfile1 ) >> ${tmpfolder}/susfs_stats1
 	fi
 
 	# Add sus_path_loop paths (late v1.5.9+)
-	# to add paths: echo "/system/addon.d" >> /data/adb/ap/susfs4ksu/sus_path_loop.txt
+	# to add paths: echo "/system/addon.d" >> $PERSISTENT_DIR/sus_path_loop.txt
 	if [ -n "$version" ] && [ "$SUSFS_DECIMAL_MAIN" -ge 1 ] && [ "$SUSFS_DECIMAL_SUB" -ge 5 ] && [ "$SUSFS_DECIMAL_PATCH" -ge 9 ] || [ "$SUSFS_DECIMAL_MAIN" -ge 2 ] 2>/dev/null; then
 		sus_path_loop_count=$(_add_sus_paths "$PERSISTENT_DIR/sus_path_loop.txt" add_sus_path_loop sus_path_loop)
 	fi

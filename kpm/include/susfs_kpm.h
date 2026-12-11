@@ -211,7 +211,7 @@ void susfs_unhook_syscalln(int nr, void *before, void *after);
  * module's own KPM (see post-fs-data.sh), so bump this whenever the KPM is
  * rebuilt and shipped in a module release. */
 #define SUSFS_KPM_NAME    "susfs_kpm"
-#define SUSFS_KPM_VERSION "2.4.0"
+#define SUSFS_KPM_VERSION "2.4.1"
 #define SUSFS_KPM_VARIANT "GKI-APATCH"
 
 /* UID schemes for open_redirect (mirror upstream enum) */

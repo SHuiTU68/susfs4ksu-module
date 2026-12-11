@@ -654,13 +654,18 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
     }
 
     /* Companion mode: the kernel patch owns the whole susfs filesystem side,
-     * so no susfs inline hook is installed here at all.  Only the two
-     * KernelPatch-level features remain: the audit_log_format() hook used for
-     * AVC log spoofing and the selinux_hide bridge.  Returning -ENOSYS makes
-     * ksu_susfs retry the command on the patch's reboot() channel (see
-     * kernel_call.h). */
+     * so no susfs inline hook is installed here at all.  AVC log spoofing is
+     * handed back to the patch as well — its avc.c rewrite runs in the audit
+     * path itself and covers records the audit_log_format() hook here cannot
+     * see, so letting both sides fight over the command would leave the
+     * kernel-side key permanently off.  Only the KernelPatch-level
+     * selinux_hide bridge stays local.  Returning -ENOSYS makes ksu_susfs
+     * retry the command on the patch's reboot() channel (see
+     * kernel_call.h).
+     *
+     * Full mode (no kernel patch: susfs_builtin_kernel_susfs == 0) still
+     * handles AVC here, so stock APatch kernels keep the feature. */
     if (susfs_builtin_kernel_susfs &&
-        cmd != CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING &&
         cmd != CMD_SUSFS_SELINUX_HIDE) {
         return -ENOSYS;
     }
