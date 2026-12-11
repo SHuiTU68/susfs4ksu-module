@@ -80,6 +80,27 @@ static void print_help(void){
  * the call — otherwise we'd return a false success with an empty string,
  * which short-circuits all fallback layers and causes the WebUI to see
  * an empty features list (all features show "Disabled"). */
+/* The standalone kernel patch is AP-branded and reports CONFIG_APSUSFS_*.
+ * Module scripts and the WebUI still match the upstream CONFIG_KSU_SUSFS_*
+ * names, so rewrite the feature list in place before handing it out. */
+static void show_legacy_feature_names(char *out, size_t outlen)
+{
+	static const char from[] = "CONFIG_APSUSFS_";
+	static const char to[]   = "CONFIG_KSU_SUSFS_";
+	const size_t fl = sizeof(from) - 1;
+	const size_t tl = sizeof(to) - 1;
+	char *p;
+
+	while ((p = strstr(out, from)) != NULL) {
+		size_t tail = strlen(p + fl);
+
+		if ((size_t)(p - out) + tl + tail + 1 > outlen)
+			break;
+		memmove(p + tl, p + fl, tail + 1);
+		memcpy(p, to, tl);
+	}
+}
+
 static int syscall_show(unsigned int cmd, char *out, size_t outlen)
 {
 	char cmd_str[32];
@@ -107,6 +128,8 @@ static int syscall_show(unsigned int cmd, char *out, size_t outlen)
 		size_t len = strlen(out);
 		while (len > 0 && (out[len-1] == '\n' || out[len-1] == '\r'))
 			out[--len] = '\0';
+		if (cmd == CMD_SUSFS_SHOW_ENABLED_FEATURES)
+			show_legacy_feature_names(out, outlen);
 		return 0;
 	}
 	(void)rc;
@@ -116,8 +139,11 @@ static int syscall_show(unsigned int cmd, char *out, size_t outlen)
 		size_t len = strlen(out);
 		while (len > 0 && (out[len-1] == '\n' || out[len-1] == '\r'))
 			out[--len] = '\0';
-		if (out[0] != '\0')
+		if (out[0] != '\0') {
+			if (cmd == CMD_SUSFS_SHOW_ENABLED_FEATURES)
+				show_legacy_feature_names(out, outlen);
 			return 0;
+		}
 	}
 	/* Fall through to the fallback layers */
 	return -1;
