@@ -57,6 +57,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include "kernel_call.h"
+
 /* Mirror of KernelPatch/kernel/patch/include/uapi/scdefs.h (subset) */
 #define __NR_supercall          45
 #define SUPERCALL_KPM_CONTROL   0x1022
@@ -393,7 +395,14 @@ static inline long kpm_control(const char *ctl_args,
                       ctl_args, out_msg, outlen, &rc_out);
 
     /* New KPM: explicit result pointer is authoritative. */
-    if (rc_out != kpm_no_result) return rc_out;
+    if (rc_out != kpm_no_result) {
+        /* -ENOSYS with an authoritative reply means the KPM is loaded but
+         * does not own this command (companion mode: an in-kernel susfs
+         * patch implements the filesystem side).  Ask the kernel. */
+        if (rc_out == -ENOSYS)
+            return kernel_susfs_send_text(ctl_args, out_msg, outlen);
+        return rc_out;
+    }
 
     /* Old KPM: skip_origin was refused, so the real kcmp ran and we got
      * -ESRCH — yet the before-hook still applied the command.  Only report
@@ -413,12 +422,19 @@ static inline long kpm_control(const char *ctl_args,
         return 0;
     }
 
-    if (rc != -ENOSYS) return rc;
+    if (rc == -ENOSYS) {
+        /* Supercall fallback (only works with is_authed). */
+        long sc = syscall(__NR_supercall, get_supercall_key(),
+                          _kpm_ver_and_cmd(SUPERCALL_KPM_CONTROL),
+                          SUSFS_KPM_NAME, ctl_args, out_msg, outlen);
+        if (sc != -1 || (errno != ENOSYS && errno != EPERM))
+            return sc;
+    }
 
-    /* Fallback: supercall (only works with is_authed) */
-    return syscall(__NR_supercall, get_supercall_key(),
-                   _kpm_ver_and_cmd(SUPERCALL_KPM_CONTROL),
-                   SUSFS_KPM_NAME, ctl_args, out_msg, outlen);
+    /* Last resort: standalone kernel patch control channel.  On an
+     * unpatched kernel this fails with EINVAL and we report -ENOSYS, which
+     * the feature layer already prints as "command not supported". */
+    return kernel_susfs_send_text(ctl_args, out_msg, outlen);
 }
 
 /* Build a text-protocol message from a printf-style format and send it.
@@ -436,7 +452,7 @@ static inline long kpm_control(const char *ctl_args,
  * subcommands); pass NULL/0 to ignore. */
 static inline int kpm_send(unsigned int cmd, const char *fmt, ...)
 {
-    char buf[2048];
+    char buf[8192];
     int off = 0;
 
     /* cmd field */
@@ -466,7 +482,7 @@ static inline int kpm_send(unsigned int cmd, const char *fmt, ...)
 static inline int kpm_send_recv(unsigned int cmd, const char *fmt,
                                 char *out_msg, long outlen, ...)
 {
-    char buf[2048];
+    char buf[8192];
     int off = snprintf(buf, sizeof(buf), "%X", cmd);
     if (off < 0 || off >= (int)sizeof(buf)) return -EINVAL;
     if (fmt && *fmt) {

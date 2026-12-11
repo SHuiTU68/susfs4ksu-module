@@ -47,7 +47,10 @@ int set_priority_uid_filter(int argc, char *argv[]) {
 		    "filter list is empty\n");
 	}
 
-	rc = kpm_send(CMD_SUSFS_SET_PRIORITY_UID_FILTER, "%s", uids);
+	/* Field 1 is the resolved uid CSV for the KPM protocol; field 2 is the
+	 * original package-name list, which the standalone kernel patch parses
+	 * and resolves itself (its parser rejects bare uids). */
+	rc = kpm_send(CMD_SUSFS_SET_PRIORITY_UID_FILTER, "%s|%s", uids, argv[2]);
 	if (rc == -ENOSYS) {
 		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n", CMD_SUSFS_SET_PRIORITY_UID_FILTER);
 	}

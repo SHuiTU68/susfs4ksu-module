@@ -314,6 +314,21 @@ static void susfs_nop_spin_unlock(void *lock) { (void)lock; }
  * NULL-deref panic. */
 static int susfs_core_symbols_ok = 0;
 
+/* Set when the kernel was built with the standalone susfs patch.  Detection
+ * is the exported susfs_handle_sys_reboot() (called from kernel/reboot.c).
+ * In that mode the filesystem side already lives in the kernel, so this KPM
+ * only provides what a source patch cannot: the audit_log_format() hook used
+ * for AVC log spoofing and the KernelPatch selinux_hide bridge.  Every other
+ * command is rejected with -ENOSYS, and ksu_susfs falls back to the patch's
+ * reboot() control channel.
+ *
+ * If CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is enabled, most upstream susfs
+ * names are stripped from kallsyms; susfs_handle_sys_reboot() is not in that
+ * removal list precisely so this detection keeps working.  If the lookup still
+ * fails (unrelated patch revision), we start in full mode, which duplicates
+ * the filesystem implementation but stays correct. */
+static int susfs_builtin_kernel_susfs = 0;
+
 /* Forward declaration — before_cmd_channel is defined after susfs_init
  * but referenced by it (for hook_syscalln). */
 static void before_cmd_channel(hook_fargs5_t *args, void *udata);
@@ -331,6 +346,11 @@ static long susfs_init(const char *args, const char *event, void *reserved)
     /* Pick the skip_origin-capable syscall hook this KernelPatch exports
      * (hook_syscalln_override on <= 0.13.9, hook_syscalln on current). */
     susfs_syscall_hook_init();
+
+    /* Companion-mode detection: the standalone kernel patch exports
+     * susfs_handle_sys_reboot(), which is not part of any KernelSU build. */
+    if (susfs_ksym("susfs_handle_sys_reboot"))
+        susfs_builtin_kernel_susfs = 1;
 
     /* Resolve the kernel functions we need through kallsyms_lookup_name
      * (which IS exported by KernelPatch) instead of the unresolvable kf_*
@@ -473,18 +493,30 @@ static long susfs_init(const char *args, const char *event, void *reserved)
      * errors and degrade gracefully.  Never return non-zero: the KP loader
      * treats init() failure as a fatal "KPM load failed". */
     int rc = 0;
-    rc |= susfs_sus_path_init_hooks();
-    rc |= susfs_open_redirect_init_hooks();
-    rc |= susfs_sus_mount_init_hooks();
-    rc |= susfs_sus_kstat_init_hooks();
-    rc |= susfs_sus_map_init_hooks();
-    rc |= susfs_priority_uid_filter_init_hooks();
-    /* Optional bridge; a missing KernelPatch export must not mark the whole
-     * KPM degraded, so its return value is logged inside and ignored here. */
-    susfs_selinux_hide_init();
-    rc |= susfs_set_uname_init_hooks();
-    rc |= susfs_set_cmdline_init_hooks();
-    rc |= susfs_avc_log_spoofing_init_hooks();
+    if (susfs_builtin_kernel_susfs) {
+        /* Companion mode: the kernel patch owns sus_path/sus_kstat/sus_map/
+         * uname/cmdline/priority.  Keep the mount-hiding seq_ops hooks (the
+         * patch's sus_mount needs KernelSU's mnt_id range and is inert here)
+         * plus the KernelPatch-only AVC / selinux_hide features. */
+        rc |= susfs_sus_mount_init_hooks();
+        susfs_selinux_hide_init();
+        susfs_avc_log_spoofing_init_hooks();
+        logki("susfs_kpm: companion mode (in-kernel susfs), "
+              "installed sus_mount + selinux_hide + avc_log_spoofing\n");
+    } else {
+        rc |= susfs_sus_path_init_hooks();
+        rc |= susfs_open_redirect_init_hooks();
+        rc |= susfs_sus_mount_init_hooks();
+        rc |= susfs_sus_kstat_init_hooks();
+        rc |= susfs_sus_map_init_hooks();
+        rc |= susfs_priority_uid_filter_init_hooks();
+        /* Optional bridge; a missing KernelPatch export must not mark the whole
+         * KPM degraded, so its return value is logged inside and ignored here. */
+        susfs_selinux_hide_init();
+        rc |= susfs_set_uname_init_hooks();
+        rc |= susfs_set_cmdline_init_hooks();
+        rc |= susfs_avc_log_spoofing_init_hooks();
+    }
 
     if (rc) {
         logke("susfs_kpm: one or more hook installations failed (rc=%d), "
@@ -507,6 +539,9 @@ static long susfs_init(const char *args, const char *event, void *reserved)
     if (susfs_printk) {
         susfs_printk("susfs_kpm: version=%s variant=%s core_symbols=%d\n",
                      SUSFS_KPM_VERSION, SUSFS_KPM_VARIANT, susfs_core_symbols_ok);
+        susfs_printk("susfs_kpm: companion=%d builtin_kernel_susfs=%d\n",
+                     susfs_builtin_kernel_susfs ? 1 : 0,
+                     susfs_builtin_kernel_susfs ? 1 : 0);
         susfs_printk("susfs_kpm: features=%s\n",
                      "CONFIG_KSU_SUSFS_SUS_PATH,"
                      "CONFIG_KSU_SUSFS_SUS_MOUNT,"
@@ -617,6 +652,23 @@ static long susfs_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
     unsigned int cmd;
     if (hex_to_uint(fields[0], &cmd) != 0) {
         return -EINVAL;
+    }
+
+    /* Companion mode: the kernel patch owns sus_path/sus_kstat/sus_map/
+     * uname/cmdline/priority.  Mount hiding cannot work there (upstream's
+     * sus_mount keys off KernelSU's mnt_id range), so the KPM keeps its own
+     * seq_ops hooks for that, plus AVC spoofing and selinux_hide.  Returning
+     * -ENOSYS makes ksu_susfs retry the command on the patch's reboot()
+     * channel (see kernel_call.h). */
+    if (susfs_builtin_kernel_susfs &&
+        cmd != CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING &&
+        cmd != CMD_SUSFS_SELINUX_HIDE &&
+        cmd != CMD_SUSFS_ADD_SUS_MOUNT &&
+        cmd != CMD_SUSFS_ADD_TRY_UMOUNT &&
+        cmd != CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT &&
+        cmd != CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS &&
+        cmd != CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE) {
+        return -ENOSYS;
     }
 
     /* show_* commands are pure state and don't touch kernel memory/strings,

@@ -8,6 +8,7 @@
 #include <susfs_defs.h>
 #include <susfs_cmds.h>
 #include <susfs_utils.h>
+#include <kernel_call.h>
 #include "show.h"
 
 /*
@@ -109,7 +110,16 @@ static int syscall_show(unsigned int cmd, char *out, size_t outlen)
 		return 0;
 	}
 	(void)rc;
-	/* No usable reply → fall through to the fallback layers */
+	/* No KPM reply.  A standalone kernel patch answers the same three
+	 * queries through reboot(0xDEADBEEF, SUSFS_MAGIC, cmd, &info). */
+	if (kernel_susfs_show(cmd, out, outlen) == 0 && out[0] != '\0') {
+		size_t len = strlen(out);
+		while (len > 0 && (out[len-1] == '\n' || out[len-1] == '\r'))
+			out[--len] = '\0';
+		if (out[0] != '\0')
+			return 0;
+	}
+	/* Fall through to the fallback layers */
 	return -1;
 }
 
