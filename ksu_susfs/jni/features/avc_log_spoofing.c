@@ -41,7 +41,7 @@ int enable_avc_log_spoofing(int argc, char *argv[]) {
 	int enabled = atoi(argv[2]);
 	int rc = kpm_send(CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING, "%d", enabled);
 	if (rc == -ENOSYS) {
-		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n", CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING);
+		log("[-] CMD: '0x%x', no KPM and the kernel patch does not implement it\n", CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING);
 	}
 	return rc;
 }

@@ -62,7 +62,7 @@ int hide_sus_mnts_for_non_su_procs(int argc, char *argv[]) {
 	int enabled = atoi(argv[2]);
 	int rc = kpm_send(CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS, "%d", enabled);
 	if (rc == -ENOSYS) {
-		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n", CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS);
+		log("[-] CMD: '0x%x', no KPM and the kernel patch does not implement it\n", CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS);
 	}
 	return rc;
 }
@@ -94,7 +94,7 @@ int add_sus_mount(int argc, char *argv[]) {
 	 * dispatches CMD_SUSFS_ADD_SUS_MOUNT to susfs_add_try_umount(path, 0). */
 	int rc = kpm_send(CMD_SUSFS_ADD_SUS_MOUNT, "%s", argv[2]);
 	if (rc == -ENOSYS) {
-		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n", CMD_SUSFS_ADD_SUS_MOUNT);
+		log("[-] CMD: '0x%x', no KPM and the kernel patch does not implement it\n", CMD_SUSFS_ADD_SUS_MOUNT);
 	}
 	return rc;
 }
@@ -111,7 +111,7 @@ int add_try_umount(int argc, char *argv[]) {
 	int mode = atoi(argv[3]);
 	int rc = kpm_send(CMD_SUSFS_ADD_TRY_UMOUNT, "%s|%d", argv[2], mode);
 	if (rc == -ENOSYS) {
-		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n", CMD_SUSFS_ADD_TRY_UMOUNT);
+		log("[-] CMD: '0x%x', no KPM and the kernel patch does not implement it\n", CMD_SUSFS_ADD_TRY_UMOUNT);
 	}
 	return rc;
 }
@@ -120,7 +120,7 @@ int auto_add_try_umount_for_bind_mount(int argc, char *argv[]) {
 	(void)argc; (void)argv;
 	int rc = kpm_send(CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT, NULL);
 	if (rc == -ENOSYS) {
-		log("[-] CMD: '0x%x', KPM susfs_kpm not loaded\n",
+		log("[-] CMD: '0x%x', no KPM and the kernel patch does not implement it\n",
 		    CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT);
 	}
 	return rc;

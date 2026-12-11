@@ -16,8 +16,8 @@
  *   - kcmp is not hooked          -> no KPM, ask the kernel
  *
  * Returning -ENOSYS from kernel_susfs_send() means "this kernel patch does not
- * implement that command" (either the command is KPM-only, e.g. try_umount, or
- * the corresponding CONFIG_KSU_SUSFS_* option is disabled).
+ * implement that command" (either the command really is unsupported, or the
+ * corresponding CONFIG_APSUSFS_* option is disabled).
  *
  * IMPORTANT: struct layouts and SUSFS_* sizes must stay byte-identical to
  * include/linux/susfs.h in the kernel patch.  They are reproduced here instead
@@ -57,6 +57,20 @@ struct k_st_susfs_sus_path_uid_filter {
 
 struct k_st_susfs_hide_sus_mnts_for_non_su_procs {
 	bool enabled;
+	int err;
+};
+
+/* add_sus_mount: hide one mount path from non-su processes. */
+struct k_st_susfs_sus_mount {
+	char target_pathname[SUSFS_MAX_LEN_PATHNAME];
+	int err;
+};
+
+/* add_try_umount: hide, and with mnt_mode=1 also detach the mount in the
+ * caller's mount namespace.  Byte-identical to the stock susfs ABI. */
+struct k_st_susfs_try_umount {
+	char target_pathname[SUSFS_MAX_LEN_PATHNAME];
+	int mnt_mode;
 	int err;
 };
 
@@ -208,6 +222,47 @@ static inline int kernel_susfs_send(unsigned int cmd, const char *args)
 		err = info.err;
 		break;
 	}
+	case CMD_SUSFS_ADD_SUS_MOUNT: {
+		struct k_st_susfs_sus_mount info = {0};
+		if (n < 1) return -EINVAL;
+		snprintf(info.target_pathname, sizeof(info.target_pathname), "%s", f[0]);
+		info.err = ERR_CMD_NOT_SUPPORTED;
+		ret = syscall(SYS_reboot, KSU_INSTALL_MAGIC1, SUSFS_MAGIC,
+			      cmd, &info);
+		if (ret == -1) return -ENOSYS;
+		err = info.err;
+		break;
+	}
+	case CMD_SUSFS_ADD_TRY_UMOUNT: {
+		struct k_st_susfs_try_umount info = {0};
+		if (n < 2) return -EINVAL;
+		snprintf(info.target_pathname, sizeof(info.target_pathname), "%s", f[0]);
+		info.mnt_mode = (int)strtol(f[1], NULL, 10);
+		info.err = ERR_CMD_NOT_SUPPORTED;
+		ret = syscall(SYS_reboot, KSU_INSTALL_MAGIC1, SUSFS_MAGIC,
+			      cmd, &info);
+		if (ret == -1) return -ENOSYS;
+		err = info.err;
+		break;
+	}
+	case CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE: {
+		/* Same layout as the log toggles (bool + int). */
+		struct k_st_susfs_log info = {0};
+		info.enabled = n >= 1 && atoi(f[0]) != 0;
+		info.err = ERR_CMD_NOT_SUPPORTED;
+		ret = syscall(SYS_reboot, KSU_INSTALL_MAGIC1, SUSFS_MAGIC,
+			      cmd, &info);
+		if (ret == -1) return -ENOSYS;
+		err = info.err;
+		break;
+	}
+	case CMD_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT: {
+		/* No payload: the kernel either scans or acknowledges. */
+		ret = syscall(SYS_reboot, KSU_INSTALL_MAGIC1, SUSFS_MAGIC,
+			      cmd, NULL);
+		err = (ret == -1) ? -ENOSYS : 0;
+		break;
+	}
 	case CMD_SUSFS_ADD_SUS_KSTAT:
 	case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY:
 	case CMD_SUSFS_UPDATE_SUS_KSTAT: {
@@ -292,8 +347,8 @@ static inline int kernel_susfs_send(unsigned int cmd, const char *args)
 		break;
 	}
 	default:
-		/* KPM-only commands (try_umount, auto_add_try_umount, ...) and
-		 * APatch extensions (selinux_hide) have no kernel-patch side. */
+		/* Commands neither backend implements (Android data root path,
+		 * sdcard root path, sus_su, ...). */
 		return -ENOSYS;
 	}
 
