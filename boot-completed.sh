@@ -7,6 +7,9 @@ PERSISTENT_DIR=/data/adb/ap/susfs4ksu
 tmpfolder=/data/adb/ap/susfs4ksu
 logfile="$tmpfolder/logs/susfs.log"
 logfile1="$tmpfolder/logs/susfs1.log"
+# Reaching boot-completed means the system booted; reset the anti-bootloop
+# counter maintained by post-fs-data.sh.
+rm -f "$tmpfolder/boot_attempts" 2>/dev/null
 # Parse KPM info from cached dmesg (post-fs-data.sh already cached it).
 # This avoids 2+ `dmesg` calls which each take 0.5-2s and cause boot lag.
 dmesg_cache="$tmpfolder/logs/dmesg_cache.txt"

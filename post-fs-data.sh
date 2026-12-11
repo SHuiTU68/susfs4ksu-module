@@ -44,6 +44,27 @@ KPM_ID=susfs_kpm
 KPM_STORE_DIR=/data/adb/ap/kpm/${KPM_ID}
 KPM_STORE="${KPM_STORE_DIR}/${KPM_ID}.kpm"
 KPM_SRC="${MODDIR}/${KPM_ID}.kpm"
+
+# ---- bootloop guard ------------------------------------------------------
+# A KPM that panics the kernel while initialising never lets boot-completed.sh
+# run, so this counter keeps growing across attempts.  After 3 early boots in a
+# row disable the store KPM (APatch honours the sibling "disable" marker) and
+# drop the KernelPatch selinux_hide opt-in so the device can boot again.
+# boot-completed.sh resets the counter after every successful boot.
+BOOT_GUARD="$tmpfolder/boot_attempts"
+BOOT_GUARD_MAX=3
+boot_attempts=$(cat "$BOOT_GUARD" 2>/dev/null)
+case "$boot_attempts" in ''|*[!0-9]*) boot_attempts=0 ;; esac
+boot_attempts=$((boot_attempts + 1))
+echo "$boot_attempts" > "$BOOT_GUARD" 2>/dev/null
+if [ "$boot_attempts" -ge "$BOOT_GUARD_MAX" ]; then
+	mkdir -p "$KPM_STORE_DIR" 2>/dev/null
+	: > "${KPM_STORE_DIR}/disable"
+	rm -f /data/adb/ap/selinux_hide
+	echo "$(date) bootloop guard: $boot_attempts early boots in a row; disabled ${KPM_ID} and removed /data/adb/ap/selinux_hide" >> "$logfile" 2>/dev/null
+	echo 0 > "$BOOT_GUARD" 2>/dev/null
+fi
+
 kpm_store_state=unknown
 if [ ! -f "$KPM_SRC" ]; then
 	kpm_store_state=no-source

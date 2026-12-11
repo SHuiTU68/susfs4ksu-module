@@ -23,19 +23,19 @@ jobs:
           # Full 40-char SHA required: short SHAs trigger a branch/tag glob
           # in actions/checkout's fetch refspec and fail with exit code 1.
           #
-          # 2026-12-04 master.  KernelPatch commit 4034340 ("preserve
-          # hook_syscalln for KPM, export hook_syscalln_gated, ...") removed
-          # hook_syscalln_override() and made plain hook_syscalln() honour
-          # skip_origin.  The KPM no longer references either name directly:
-          # susfs_hook_syscalln() resolves hook_syscalln_override through
-          # symbol_lookup_name() when the running KernelPatch still exports it
-          # (<= 0.13.9) and otherwise uses hook_syscalln, so the binary built
-          # against this header set loads on both generations.
+          # 2026-12-08 KernelPatch 0.14.0 (48c21d7).  0.14.0 keeps
+          # hook_syscalln() for KPMs, exports hook_syscalln_gated()/
+          # syscall_hook_set_gate(), adds BTF offsets and the clean-policy
+          # selinux_hide.  hook_syscalln_override() is gone, so the KPM no
+          # longer references either name directly: susfs_hook_syscalln()
+          # resolves hook_syscalln_override through symbol_lookup_name() when
+          # the running KernelPatch still exports it (<= 0.13.9) and otherwise
+          # uses hook_syscalln, so one binary loads on both generations.
           #
           # Do not move this pin without re-checking the undefined-symbol list
           # of the built .kpm (llvm-nm -u): every symbol there must be
           # exported by the *runtime* KernelPatch embedded in APatch.
-          ref: 31a34a508b4b98f722e06e9f2e657711091ac0cc
+          ref: 48c21d793958d9f026c85ef815283718fc5cacdd
           path: KernelPatch
 
       - name: Install clang & lld for KPM cross-compile

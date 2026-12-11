@@ -3,8 +3,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <sys/stat.h>
 #include <susfs_defs.h>
 #include <susfs_cmds.h>
 #include <susfs_utils.h>
@@ -12,21 +10,15 @@
 #include "selinux_hide.h"
 
 /* KernelPatch only snapshots the clean sepolicy if this file exists at the
- * post-fs-data "before" event (kernel/patch/common/selinux_hide.c).  Keeping it
- * in sync with the requested state makes the toggle survive reboots. */
+ * post-fs-data "before" event (kernel/patch/common/selinux_hide.c).  Disabling
+ * removes it so the choice survives reboots; enabling never creates it
+ * silently (a bad KP selinux_hide must not be able to bootloop the device
+ * because a CLI command quietly armed it for the next boot). */
 #define KP_SELINUX_HIDE_FILE "/data/adb/ap/selinux_hide"
 
-static int set_boot_marker(int enable) {
-	if (!enable) {
-		if (unlink(KP_SELINUX_HIDE_FILE) && errno != ENOENT)
-			return -errno;
-		return 0;
-	}
-	mkdir("/data/adb/ap", 0755);
-	int fd = open(KP_SELINUX_HIDE_FILE, O_WRONLY | O_CREAT, 0600);
-	if (fd < 0)
+static int clear_boot_marker(void) {
+	if (unlink(KP_SELINUX_HIDE_FILE) && errno != ENOENT)
 		return -errno;
-	close(fd);
 	return 0;
 }
 
@@ -36,9 +28,9 @@ void selinux_hide_print_help(void){
 	log("      |--> status: print whether it is currently running (1/0)\n");
 	log("      |--> 1/0: enable or disable it at runtime\n");
 	log("      * Important Notes *\n");
-	log("      - KernelPatch takes the clean-policy snapshot at post-fs-data; if\n");
-	log("        /data/adb/ap/selinux_hide did not exist at boot, enabling creates\n");
-	log("        it and asks for a reboot.\n");
+	log("      - KernelPatch takes the clean-policy snapshot at post-fs-data;\n");
+	log("        /data/adb/ap/selinux_hide must exist at boot (or enable SELinux\n");
+	log("        hide in APatch Manager). This command never creates it silently.\n");
 	log("      - This is APatch-specific; upstream susfs implements the same behaviour\n");
 	log("        inside KernelSU's selinux_hide feature.\n");
 	log("\n");
@@ -81,19 +73,15 @@ int selinux_hide(int argc, char *argv[]) {
 		return rc;
 	}
 	if (rc == -EAGAIN) {
-		/* No clean-policy snapshot this boot.  Persist the request so the
-		 * next boot takes one; the runtime state stays off for now. */
-		int mr = set_boot_marker(1);
-		if (mr) {
-			log("[-] KernelPatch has no clean-policy snapshot and "
-			    "creating %s failed: %d\n",
-			    KP_SELINUX_HIDE_FILE, mr);
-			return mr;
-		}
-		log("[!] KernelPatch has no clean-policy snapshot; created %s.\n"
-		    "[!] Reboot to activate selinux_hide (the snapshot is taken "
-		    "at post-fs-data).\n", KP_SELINUX_HIDE_FILE);
-		return 0;
+		/* No clean-policy snapshot this boot.  Do NOT create the marker
+		 * automatically: doing so silently enables KernelPatch's own
+		 * selinux_hide on the next boot, and if that feature is unstable on
+		 * this device the result is a bootloop the user never asked for.
+		 * Enabling is an explicit, documented opt-in instead. */
+		log("[!] KernelPatch has no clean-policy snapshot this boot.\n"
+		    "[!] To opt in, create %s and reboot (or enable SELinux hide "
+		    "in APatch Manager).\n", KP_SELINUX_HIDE_FILE);
+		return rc;
 	}
 	if (rc < 0) {
 		log("[-] selinux_hide %s failed: %d\n",
@@ -113,18 +101,18 @@ int selinux_hide(int argc, char *argv[]) {
 		return 0;
 	}
 
-	/* Runtime toggle worked: keep the boot marker in sync so the choice
-	 * survives a reboot. */
-	{
-		int mr = set_boot_marker(enable);
+	/* A successful runtime toggle means the snapshot already existed, so the
+	 * marker is already present for enable.  Disable removes it so the
+	 * feature stays off across reboots; never create it here. */
+	if (!enable) {
+		int mr = clear_boot_marker();
 		if (mr) {
-			log("[!] selinux_hide %s ok, but updating %s failed: %d "
-			    "(will not survive reboot)\n",
-			    enable ? "enabled" : "disabled",
+			log("[!] selinux_hide disabled ok, but removing %s failed: "
+			    "%d (it may come back after reboot)\n",
 			    KP_SELINUX_HIDE_FILE, mr);
 			return 0;
 		}
-		log("[+] selinux_hide %s ok\n", enable ? "enabled" : "disabled");
 	}
+	log("[+] selinux_hide %s ok\n", enable ? "enabled" : "disabled");
 	return 0;
 }
