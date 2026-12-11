@@ -1,3 +1,8 @@
+# APsusfs standalone kernel patch (GKI android15-6.6)
+# Upstream: susfs4ksu gki-android15-6.6 @ d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e (SUSFS_VERSION v2.4.0)
+# Converted for APatch: no KernelSU dependency, reboot() control channel,
+# CONFIG_KSU_SUSFS* renamed to CONFIG_APSUSFS*.
+
 diff --git a/block/ioprio.c b/block/ioprio.c
 index b5a942519a79..2253011711ae 100644
 --- a/block/ioprio.c
