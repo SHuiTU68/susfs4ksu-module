@@ -5287,10 +5287,21 @@ index 344ceaf..36b4b21 100644
  	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
  		return -EPERM;
 diff --git a/kernel/sys.c b/kernel/sys.c
-index 74bed73..ccaaaaf 100644
+index 74bed73..3924210 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
-@@ -217,6 +217,10 @@ static int set_one_prio(struct task_struct *p, int niceval, int error)
+@@ -46,6 +46,10 @@
+ #include <linux/ctype.h>
+ #include <linux/syscall_user_dispatch.h>
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#endif
++
+ #include <linux/compat.h>
+ #include <linux/syscalls.h>
+ #include <linux/kprobes.h>
+@@ -217,6 +221,10 @@ static int set_one_prio(struct task_struct *p, int niceval, int error)
  	return error;
  }
  
@@ -5301,7 +5312,7 @@ index 74bed73..ccaaaaf 100644
  SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
  {
  	struct task_struct *g, *p;
-@@ -263,6 +267,10 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
+@@ -263,6 +271,10 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
  		if (!who)
  			uid = cred->uid;
  		else if (!uid_eq(uid, cred->uid)) {
@@ -5312,7 +5323,7 @@ index 74bed73..ccaaaaf 100644
  			user = find_user(uid);
  			if (!user)
  				goto out_unlock;	/* No processes for this user */
-@@ -331,6 +339,10 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
+@@ -331,6 +343,10 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
  		if (!who)
  			uid = cred->uid;
  		else if (!uid_eq(uid, cred->uid)) {
@@ -5323,7 +5334,7 @@ index 74bed73..ccaaaaf 100644
  			user = find_user(uid);
  			if (!user)
  				goto out_unlock;	/* No processes for this user */
-@@ -661,7 +673,6 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
+@@ -661,7 +677,6 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
  	return __sys_setuid(uid);
  }
  
@@ -5331,7 +5342,26 @@ index 74bed73..ccaaaaf 100644
  /*
   * This function implements a generic ability to update ruid, euid,
   * and suid.  This allows you to implement the 4.4 compatible seteuid().
-@@ -1305,12 +1316,21 @@ static int override_release(char __user *release, size_t len)
+@@ -734,7 +749,17 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
+ 		goto error;
+ 
+ 	flag_nproc_exceeded(new);
+-	return commit_creds(new);
++	retval = commit_creds(new);
++#ifdef CONFIG_KSU_SUSFS
++	/* Standalone equivalent of the marking KSU performs when zygote spawns
++	 * an app: susfs features that are "effective on umounted processes"
++	 * (sus_map, umounted kstat/mount/fd hiding) need this thread flag. */
++	if (!retval && current_uid().val >= 10000) {
++		susfs_set_current_proc_no_su();
++		susfs_set_current_proc_umounted();
++	}
++#endif
++	return retval;
+ 
+ error:
+ 	abort_creds(new);
+@@ -1305,12 +1330,21 @@ static int override_release(char __user *release, size_t len)
  	return ret;
  }
  
